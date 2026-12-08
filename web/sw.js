@@ -18,7 +18,8 @@ self.addEventListener('activate', (event) =>
   )
 );
 
-// 늘 새로 받아 오고(공고는 하루 두 번 바뀐다), 인터넷이 안 될 때만 마지막으로 받은 것을 보여 준다
+// 늘 새로 받아 오고(공고는 하루 두 번 바뀐다), 인터넷이 안 될 때만 마지막으로 받은 것을 보여 준다.
+// 브라우저 캐시(10분)를 그대로 쓰면 업데이트 직후 새 app.js 와 옛 push.js 가 섞여 앱이 멈출 수 있어서, 늘 서버에 바뀌었는지 묻는다(no-cache, 안 바뀌었으면 304 로 가볍다)
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -28,7 +29,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       try {
-        const res = await fetch(req);
+        // 페이지 이동 요청은 옵션을 붙여 다시 만들 수 없어서 주소로 다시 요청한다
+        const res = await fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache', ...(req.mode === 'navigate' ? { credentials: 'same-origin' } : {}) });
         if (res.ok && res.type === 'basic') {
           const copy = res.clone();
           event.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)));
