@@ -210,27 +210,39 @@ export function reportPushProblem(stepName, detail) {
  * 알림 켜기: 서비스 워커 → 권한 → 알림 주소 → 서버 저장. 어느 단계든 멈추거나 실패하면 이유를 보여 주고 남긴다.
  * progress(text): 지금 하는 단계를 버튼에 보여 준다 (오래 걸려도 멈춘 것처럼 보이지 않게)
  */
+const isSamsung = () => /SamsungBrowser/.test(navigator.userAgent);
+const BROWSER_SETTINGS = () =>
+  isSamsung()
+    ? '삼성 인터넷 → 아래쪽 ≡ → 설정 → 사이트 및 다운로드 → 알림(또는 사이트 권한) → sj-gates.github.io 허용'
+    : '크롬 → ⋮ → 설정 → 사이트 설정 → 알림 → sj-gates.github.io 허용';
+
 export async function enablePush(progress = () => {}) {
+  // 권한은 반드시 '누른 그 순간'에 묻는다. 다른 걸 먼저 기다리면(서비스 워커 준비 등) 브라우저가 방금 누른 것으로 보지 않아
+  // 권한 창을 조용히 막는다 (삼성 인터넷 홈 화면 앱에서 창이 안 뜨고 멈추던 원인)
+  const asked = 'Notification' in window && Notification.permission !== 'granted';
+  const permissionPromise = asked ? Notification.requestPermission() : Promise.resolve('granted');
   reportPushProblem('누름', `권한 ${'Notification' in window ? Notification.permission : 'none'} · 서비스워커 ${navigator.serviceWorker?.controller ? '있음' : '없음'}`);
   try {
-    progress('준비 중…');
-    const reg = await step('알림 준비(서비스 워커)', navigator.serviceWorker.register(SW_URL, { scope: SCOPE.pathname }).then(() => navigator.serviceWorker.ready), 15000);
-    progress('알림 권한 확인 중…');
-    // 이미 허용돼 있으면 묻지 않는다. 묻는 창은 크롬이 조용히 숨길 때가 있어(홈 화면 앱에선 안 보임) 20초만 기다린다
-    const permission =
-      Notification.permission === 'granted'
-        ? 'granted'
-        : await step('알림 권한 묻기(권한 창이 안 보였을 수 있어요)', Notification.requestPermission(), 20000);
+    progress(asked ? '알림 권한 확인 중…' : '준비 중…');
+    const permission = await step('알림 권한 묻기(권한 창이 안 보였을 수 있어요)', permissionPromise, 30000).catch((e) => {
+      e.message = `권한 창이 뜨지 않았어요. 홈 화면 앱에서는 브라우저가 권한 창을 숨길 때가 있어요.
+
+방법 1) ${BROWSER_SETTINGS()} 후 다시 누르기
+방법 2) ${isSamsung() ? '삼성 인터넷' : '크롬'} 브라우저에서 sj-gates.github.io/cheongyak-alarm 을 열고 알림 켜기 (한 번만 하면 홈 화면 앱에도 적용돼요)`;
+      throw e;
+    });
     if (permission !== 'granted') {
       const err = new Error(
         permission === 'denied'
-          ? '아직 크롬에서 이 사이트 알림이 차단돼 있어요. 크롬 → ⋮ → 설정 → 사이트 설정 → 알림 → sj-gates.github.io 를 허용한 뒤 다시 눌러 주세요.'
+          ? `이 사이트 알림이 브라우저에서 차단돼 있어요. ${BROWSER_SETTINGS()} 한 뒤 다시 눌러 주세요.`
           : '알림 권한을 허용해야 알림을 받을 수 있어요. 다시 눌러서 "허용"을 골라 주세요.'
       );
       err.step = '알림 권한';
       err.detail = permission;
       throw err;
     }
+    progress('준비 중…');
+    const reg = await step('알림 준비(서비스 워커)', navigator.serviceWorker.register(SW_URL, { scope: SCOPE.pathname }).then(() => navigator.serviceWorker.ready), 15000);
     // 알림 주소: 남아 있는 옛 주소는 끊겼을 수 있어서 늘 새로 만든다 (실패하면 옛 것을 지우고 한 번 더)
     let sub;
     progress('알림 주소 만드는 중…');
@@ -343,7 +355,7 @@ export function pushCardHtml() {
     'ios-install':
       '<p class="hint">아이폰은 사파리 아래쪽 <b>공유 버튼 → 홈 화면에 추가</b>를 한 뒤, 홈 화면의 청약알림으로 열어야 알림을 켤 수 있어요.</p>',
     unsupported: '<p class="hint">이 브라우저는 알림을 지원하지 않아요. 크롬이나 사파리(홈 화면에 추가)로 열어 주세요.</p>',
-    denied: `<p class="push-warn">${lost ? '켜 두셨던 알림이 ' : '이 사이트 알림이 '}크롬에서 차단돼 있어요. 휴대폰 알림 설정이 켜져 있어도 크롬의 사이트별 설정이 따로 있어요.<br>① 크롬 앱 → 오른쪽 위 ⋮ → 설정 → 사이트 설정 → 알림 → <b>sj-gates.github.io</b> → 허용<br>② 홈 화면 앱이면 앱 아이콘 길게 누르기 → 앱 정보 → 알림 → 허용<br>그다음 아래 버튼을 눌러 주세요.</p><div class="push-actions"><button class="btn primary" data-push="on">허용했어요, 다시 켜기</button></div>`,
+    denied: `<p class="push-warn">${lost ? '켜 두셨던 알림이 ' : '이 사이트 알림이 '}브라우저에서 차단돼 있어요. 휴대폰 알림 설정이 켜져 있어도 브라우저의 사이트별 설정이 따로 있어요.<br>① ${BROWSER_SETTINGS()}<br>② 홈 화면 앱이면 앱 아이콘 길게 누르기 → 앱 정보 → 알림 → 허용<br>그다음 아래 버튼을 눌러 주세요.</p><div class="push-actions"><button class="btn primary" data-push="on">허용했어요, 다시 켜기</button></div>`,
     ok: on
       ? `<div class="push-actions"><button class="btn secondary" data-push="off">알림 끄기</button><button class="btn ghost" data-push="test">테스트 알림</button></div>`
       : `${lost ? '<p class="push-warn">켜 두셨던 알림이 꺼졌어요. 휴대폰이나 브라우저가 알림 권한을 해제한 것 같아요. 다시 켜 주세요.</p>' : ''}<div class="push-actions"><button class="btn primary" data-push="on">${lost ? '알림 다시 켜기' : '알림 켜기'}</button></div>`,
