@@ -224,7 +224,7 @@ export async function enablePush(progress = () => {}) {
     if (permission !== 'granted') {
       const err = new Error(
         permission === 'denied'
-          ? '알림이 차단돼 있어요. 휴대폰 설정 → 애플리케이션 → 청약알림(또는 크롬) → 알림을 허용한 뒤 다시 눌러 주세요.'
+          ? '아직 크롬에서 이 사이트 알림이 차단돼 있어요. 크롬 → ⋮ → 설정 → 사이트 설정 → 알림 → sj-gates.github.io 를 허용한 뒤 다시 눌러 주세요.'
           : '알림 권한을 허용해야 알림을 받을 수 있어요. 다시 눌러서 "허용"을 골라 주세요.'
       );
       err.step = '알림 권한';
@@ -343,7 +343,7 @@ export function pushCardHtml() {
     'ios-install':
       '<p class="hint">아이폰은 사파리 아래쪽 <b>공유 버튼 → 홈 화면에 추가</b>를 한 뒤, 홈 화면의 청약알림으로 열어야 알림을 켤 수 있어요.</p>',
     unsupported: '<p class="hint">이 브라우저는 알림을 지원하지 않아요. 크롬이나 사파리(홈 화면에 추가)로 열어 주세요.</p>',
-    denied: `<p class="${lost ? 'push-warn' : 'hint'}">${lost ? '켜 두셨던 알림이 차단됐어요. ' : '알림이 차단돼 있어요. '}휴대폰 설정 → 애플리케이션 → 청약알림(또는 크롬) → 알림을 허용한 뒤 다시 눌러 주세요.</p>`,
+    denied: `<p class="push-warn">${lost ? '켜 두셨던 알림이 ' : '이 사이트 알림이 '}크롬에서 차단돼 있어요. 휴대폰 알림 설정이 켜져 있어도 크롬의 사이트별 설정이 따로 있어요.<br>① 크롬 앱 → 오른쪽 위 ⋮ → 설정 → 사이트 설정 → 알림 → <b>sj-gates.github.io</b> → 허용<br>② 홈 화면 앱이면 앱 아이콘 길게 누르기 → 앱 정보 → 알림 → 허용<br>그다음 아래 버튼을 눌러 주세요.</p><div class="push-actions"><button class="btn primary" data-push="on">허용했어요, 다시 켜기</button></div>`,
     ok: on
       ? `<div class="push-actions"><button class="btn secondary" data-push="off">알림 끄기</button><button class="btn ghost" data-push="test">테스트 알림</button></div>`
       : `${lost ? '<p class="push-warn">켜 두셨던 알림이 꺼졌어요. 휴대폰이나 브라우저가 알림 권한을 해제한 것 같아요. 다시 켜 주세요.</p>' : ''}<div class="push-actions"><button class="btn primary" data-push="on">${lost ? '알림 다시 켜기' : '알림 켜기'}</button></div>`,
