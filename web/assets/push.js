@@ -2,7 +2,7 @@
 // 이 기기의 알림 주소(구독), 찜한 공고 목록, 새 공고 알림 조건만 Firebase Firestore 에 저장하고,
 // Firebase 예약 함수(push/route)가 매일 오전·밤 10시에 읽어서 찜한 공고 접수일과 조건에 맞는 새 공고를 알린다.
 import { PUSH } from './config.js';
-import { getFavorites, readSettings } from './common.js';
+import { esc, getFavorites, readSettings } from './common.js';
 
 const STATE_KEY = 'cy.push';
 const SW_URL = new URL('../sw.js', import.meta.url);
@@ -10,6 +10,10 @@ const SCOPE = new URL('../', import.meta.url);
 // 서비스 워커가 알림이 끊겼을 때 혼자 다시 저장하려고 쓰는 메모 (sw.js 와 같은 이름)
 const META_CACHE = 'cy-push-meta';
 const META_URL = new URL('../push-meta', import.meta.url).href;
+
+let pushInFlight = false;
+let lastErrorMsg = '';
+export const pushBusy = () => pushInFlight;
 
 function readState() {
   try {
@@ -114,13 +118,14 @@ async function writeMeta(docId) {
 
 async function saveSubscription(docId, sub) {
   const { endpoint, keys } = sub.toJSON();
+  if (!keys?.p256dh || !keys?.auth) throw new Error('이 브라우저에서 알림 암호화 키를 만들지 못했어요.');
   const body = {
     fields: {
       endpoint: { stringValue: endpoint },
       p256dh: { stringValue: keys.p256dh },
       auth: { stringValue: keys.auth },
       ...conditionFields(),
-      client: { stringValue: `${clientLabel()} · 켜기` },
+      client: { stringValue: `${clientLabel()} · 켜기`.slice(0, 120) },
       updatedAt: { timestampValue: new Date().toISOString() },
     },
   };
@@ -211,30 +216,150 @@ export function reportPushProblem(stepName, detail) {
  * progress(text): 지금 하는 단계를 버튼에 보여 준다 (오래 걸려도 멈춘 것처럼 보이지 않게)
  */
 const isSamsung = () => /SamsungBrowser/.test(navigator.userAgent);
-const BROWSER_SETTINGS = () =>
-  isSamsung()
-    ? '삼성 인터넷 → 아래쪽 ≡ → 설정 → 사이트 및 다운로드 → 알림(또는 사이트 권한) → sj-gates.github.io 허용'
-    : '크롬 → ⋮ → 설정 → 사이트 설정 → 알림 → sj-gates.github.io 허용';
+const isDesktop = () => !/Android|iPhone|iPad|iPod/.test(navigator.userAgent);
+
+function deniedGuideHtml() {
+  if (isDesktop()) {
+    return '주소창 왼쪽 아이콘(사이트 정보/자물쇠) → <b>알림 → 허용</b>으로 바꾼 뒤 아래 버튼을 눌러 주세요.';
+  }
+  if (isSamsung()) {
+    return '① 휴대폰 설정 → 애플리케이션 → <b>삼성 인터넷 → 알림 → 알림 허용</b><br>② 삼성 인터넷 → 아래쪽 ≡ → 설정 → 사이트 및 다운로드 → 사이트 알림 → ⋮ → 허용 또는 차단된 사이트 → <b>sj-gates.github.io</b> 허용(또는 삭제)<br>③ 홈 화면 앱이면 앱 아이콘 길게 누르기 → 앱 정보 → 알림 → 허용';
+  }
+  return '① 휴대폰 설정 → 애플리케이션 → <b>Chrome → 알림 → 알림 허용</b><br>② 크롬 → ⋮ → 설정 → 사이트 설정 → 알림 → <b>sj-gates.github.io</b> 허용 (또는 주소창 왼쪽 아이콘 → 권한 → 알림 → 허용)<br>③ 홈 화면 앱이면 앱 아이콘 길게 누르기 → 앱 정보 → 알림 → 허용';
+}
+
+function timeoutGuideText() {
+  if (isSamsung()) {
+    return `권한 창이 뜨지 않았어요. 삼성 인터넷이나 휴대폰 알림 설정이 꺼져 있으면 권한 창이 숨겨질 수 있어요.
+
+1) 휴대폰 설정 → 애플리케이션 → 삼성 인터넷 → 알림 → 알림 허용 켜기 (홈 화면 앱이면 청약알림 앱 알림도 확인)
+2) 삼성 인터넷 → 아래쪽 ≡ → 설정 → 사이트 및 다운로드 → 사이트 알림이 켜져 있는지 확인
+3) 주소창에 종·자물쇠 아이콘이 보이면 눌러서 권한 → 알림 → 허용
+4) 삼성 인터넷에서 계속 안 뜨면 크롬(Chrome) 브라우저에서 sj-gates.github.io/cheongyak-alarm 을 열어 알림 켜기`;
+  }
+  if (isDesktop()) {
+    return `권한 창이 보이지 않았어요.
+주소창 오른쪽의 종 아이콘 또는 왼쪽 사이트 정보(자물쇠) 아이콘을 눌러 알림을 허용한 뒤 다시 눌러 주세요.`;
+  }
+  return `권한 창이 뜨지 않았어요.
+
+1) 휴대폰 설정 → 애플리케이션 → Chrome → 알림 → 알림 허용 확인
+2) 주소창 왼쪽 아이콘 → 권한 → 알림 → 허용 (또는 크롬 → ⋮ → 설정 → 사이트 설정 → 알림)
+3) 홈 화면 앱이면 크롬 브라우저에서 sj-gates.github.io/cheongyak-alarm 을 열어 한 번만 켜 주세요`;
+}
+
+/**
+ * 권한 요청은 반드시 클릭 직후 동기로 부른다.
+ * 일부 모바일 브라우저(삼성 인터넷 등)는 프롬프트가 숨거나 주소창/설정에서 바꿨을 때 Promise 가 끝나지 않으므로
+ * Permissions API 변화와 창 복귀(visibilitychange/focus)도 같이 감시한다.
+ */
+function requestNotificationPermission(onSlow) {
+  let settled = false;
+  let permStatus = null;
+  let slowTimer = null;
+  let resolveFn;
+  let rejectFn;
+
+  const cleanup = () => {
+    if (slowTimer) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
+    }
+    document.removeEventListener('visibilitychange', syncFromEnv);
+    window.removeEventListener('focus', syncFromEnv);
+    if (permStatus) permStatus.onchange = null;
+  };
+
+  const finish = (perm) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    resolveFn(perm);
+  };
+
+  const onErr = (err) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    rejectFn(err);
+  };
+
+  function syncFromEnv() {
+    if ('Notification' in window && Notification.permission !== 'default') {
+      finish(Notification.permission);
+    }
+  }
+
+  const promise = new Promise((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+
+  try {
+    const req = Notification.requestPermission(finish);
+    if (req && typeof req.then === 'function') req.then(finish, onErr);
+  } catch (err) {
+    onErr(err);
+    return { promise, cancel: cleanup };
+  }
+
+  document.addEventListener('visibilitychange', syncFromEnv);
+  window.addEventListener('focus', syncFromEnv);
+  navigator.permissions
+    ?.query({ name: 'notifications' })
+    .then((status) => {
+      if (settled) return;
+      permStatus = status;
+      status.onchange = () => {
+        if (status.state === 'granted' || status.state === 'denied') finish(status.state);
+        else syncFromEnv();
+      };
+      if (status.state === 'granted' || status.state === 'denied') finish(status.state);
+    })
+    .catch(() => {});
+
+  slowTimer = setTimeout(() => {
+    if (!settled) onSlow?.();
+  }, 3500);
+
+  return { promise, cancel: cleanup };
+}
 
 export async function enablePush(progress = () => {}) {
-  // 권한은 반드시 '누른 그 순간'에 묻는다. 다른 걸 먼저 기다리면(서비스 워커 준비 등) 브라우저가 방금 누른 것으로 보지 않아
+  if (pushInFlight) return;
+  lastErrorMsg = '';
+  // 권한은 반드시 '누른 그 순간'에 묻는다. 다른 걸 먼저 기다리거나 DOM 을 바꾸면 브라우저가 방금 누른 것으로 보지 않아
   // 권한 창을 조용히 막는다 (삼성 인터넷 홈 화면 앱에서 창이 안 뜨고 멈추던 원인)
   const asked = 'Notification' in window && Notification.permission !== 'granted';
-  const permissionPromise = asked ? Notification.requestPermission() : Promise.resolve('granted');
-  reportPushProblem('누름', `권한 ${'Notification' in window ? Notification.permission : 'none'} · 서비스워커 ${navigator.serviceWorker?.controller ? '있음' : '없음'}`);
+  const permWatch = asked
+    ? requestNotificationPermission(() => {
+        progress('권한 창 확인 중…');
+        const hint = document.getElementById('push-wait-hint');
+        if (hint) {
+          hint.hidden = false;
+          hint.textContent = '권한 창이 안 보이면 주소창의 종·자물쇠 아이콘이나 휴대폰 앱 알림 설정을 확인해 주세요.';
+        }
+      })
+    : null;
+  const permissionPromise = permWatch ? permWatch.promise : Promise.resolve('granted');
+  pushInFlight = true;
+  const permNow = 'Notification' in window ? Notification.permission : 'none';
+  const activeFlag = navigator.userActivation?.isActive ?? '?';
+  reportPushProblem('누름', `권한 ${permNow} · 서비스워커 ${navigator.serviceWorker?.controller ? '있음' : '없음'} · 활성 ${activeFlag} · 포커스 ${document.hasFocus()}`);
   try {
     progress(asked ? '알림 권한 확인 중…' : '준비 중…');
-    const permission = await step('알림 권한 묻기(권한 창이 안 보였을 수 있어요)', permissionPromise, 30000).catch((e) => {
-      e.message = `권한 창이 뜨지 않았어요. 홈 화면 앱에서는 브라우저가 권한 창을 숨길 때가 있어요.
-
-방법 1) ${BROWSER_SETTINGS()} 후 다시 누르기
-방법 2) ${isSamsung() ? '삼성 인터넷' : '크롬'} 브라우저에서 sj-gates.github.io/cheongyak-alarm 을 열고 알림 켜기 (한 번만 하면 홈 화면 앱에도 적용돼요)`;
+    const permission = await step('알림 권한 묻기(권한 창이 안 보였을 수 있어요)', permissionPromise, 15000).catch((e) => {
+      e.message = timeoutGuideText();
       throw e;
     });
     if (permission !== 'granted') {
       const err = new Error(
         permission === 'denied'
-          ? `이 사이트 알림이 브라우저에서 차단돼 있어요. ${BROWSER_SETTINGS()} 한 뒤 다시 눌러 주세요.`
+          ? isDesktop()
+            ? '이 사이트 알림이 차단돼 있어요. 주소창 왼쪽 아이콘 → 알림 → 허용으로 바꾼 뒤 다시 눌러 주세요.'
+            : isSamsung()
+              ? '알림이 차단돼 있어요. 휴대폰 설정 → 애플리케이션 → 삼성 인터넷 → 알림 허용과 삼성 인터넷 → 설정 → 사이트 및 다운로드 → 사이트 알림을 확인해 주세요.'
+              : '알림이 차단돼 있어요. 휴대폰 설정 → 애플리케이션 → Chrome → 알림 허용과 크롬 사이트 설정 → 알림을 확인해 주세요.'
           : '알림 권한을 허용해야 알림을 받을 수 있어요. 다시 눌러서 "허용"을 골라 주세요.'
       );
       err.step = '알림 권한';
@@ -264,16 +389,22 @@ export async function enablePush(progress = () => {}) {
     progress('알림 서버에 저장 중…');
     await step('알림 서버에 저장', saveSubscription(docId, sub), 15000);
     writeState({ docId, syncedAt: Date.now(), lastResult: 'ok' });
+    lastErrorMsg = '';
     reportPushProblem('성공', clientLabel());
     registerPeriodicCheck().catch(() => {});
   } catch (e) {
+    lastErrorMsg = e instanceof Error ? e.message : String(e);
     reportPushProblem(e.step ?? '알 수 없음', e.detail ?? e.message);
     throw e;
+  } finally {
+    permWatch?.cancel();
+    pushInFlight = false;
   }
 }
 
 /** 알림 끄기: 저장된 구독 지우고 브라우저 구독도 해제 */
 export async function disablePush() {
+  lastErrorMsg = '';
   const { docId } = readState();
   if (docId) await fetch(docUrl(docId), { method: 'DELETE' }).catch(() => {});
   const sub = await currentSubscription().catch(() => null);
@@ -355,10 +486,10 @@ export function pushCardHtml() {
     'ios-install':
       '<p class="hint">아이폰은 사파리 아래쪽 <b>공유 버튼 → 홈 화면에 추가</b>를 한 뒤, 홈 화면의 청약알림으로 열어야 알림을 켤 수 있어요.</p>',
     unsupported: '<p class="hint">이 브라우저는 알림을 지원하지 않아요. 크롬이나 사파리(홈 화면에 추가)로 열어 주세요.</p>',
-    denied: `<p class="push-warn">${lost ? '켜 두셨던 알림이 ' : '이 사이트 알림이 '}브라우저에서 차단돼 있어요. 휴대폰 알림 설정이 켜져 있어도 브라우저의 사이트별 설정이 따로 있어요.<br>① ${BROWSER_SETTINGS()}<br>② 홈 화면 앱이면 앱 아이콘 길게 누르기 → 앱 정보 → 알림 → 허용<br>그다음 아래 버튼을 눌러 주세요.</p><div class="push-actions"><button class="btn primary" data-push="on">허용했어요, 다시 켜기</button></div>`,
+    denied: `<p class="push-warn">${lost ? '켜 두셨던 알림이 ' : '이 사이트 알림이 '}브라우저에서 차단돼 있어요. 휴대폰 알림 설정이 켜져 있어도 브라우저의 사이트별 설정이 따로 있어요.<br>${deniedGuideHtml()}<br>그다음 아래 버튼을 눌러 주세요.</p><div class="push-actions"><button class="btn primary" data-push="on">허용했어요, 다시 켜기</button></div>`,
     ok: on
       ? `<div class="push-actions"><button class="btn secondary" data-push="off">알림 끄기</button><button class="btn ghost" data-push="test">테스트 알림</button></div>`
-      : `${lost ? '<p class="push-warn">켜 두셨던 알림이 꺼졌어요. 휴대폰이나 브라우저가 알림 권한을 해제한 것 같아요. 다시 켜 주세요.</p>' : ''}<div class="push-actions"><button class="btn primary" data-push="on">${lost ? '알림 다시 켜기' : '알림 켜기'}</button></div>`,
+      : `${lost ? '<p class="push-warn">켜 두셨던 알림이 꺼졌어요. 휴대폰이나 브라우저가 알림 권한을 해제한 것 같아요. 다시 켜 주세요.</p>' : ''}${lastErrorMsg ? `<p class="push-warn push-msg">${esc(lastErrorMsg)}</p>` : ''}<p class="hint" id="push-wait-hint" hidden></p><div class="push-actions"><button class="btn primary" data-push="on"${pushInFlight ? ' disabled' : ''}>${pushInFlight ? '알림 확인 중…' : lost ? '알림 다시 켜기' : '알림 켜기'}</button></div>`,
   }[support];
   return `
   <div class="card push-card">

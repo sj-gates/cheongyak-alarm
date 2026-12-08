@@ -27,7 +27,7 @@ import {
   todayStr,
 } from './common.js';
 import { hideBanner, installBannerHtml, installCardHtml, onInstallChange, promptInstall } from './install.js';
-import { disablePush, enablePush, paintPushDiag, pushCardHtml, pushEnabled, pushWarningHtml, registerServiceWorker, syncDaily, syncSubscription, testNotification } from './push.js';
+import { disablePush, enablePush, paintPushDiag, pushBusy, pushCardHtml, pushEnabled, pushWarningHtml, registerServiceWorker, syncDaily, syncSubscription, testNotification } from './push.js';
 const NEW_WINDOW_MS = 48 * 60 * 60 * 1000;
 const STATUS_FILTERS = ['all', 'open', 'upcoming', 'waiting', 'closed'];
 const TITLES = { list: '청약 공고', fav: '찜한 공고', analysis: '찜 분석', settings: '설정' };
@@ -37,6 +37,7 @@ const titleEl = document.getElementById('title');
 
 let data = null; // { updatedAt, kinds, groups, regions, notices }
 let settings = readSettings();
+let lastPerm = 'Notification' in window ? Notification.permission : 'none';
 // 목록 필터는 상세 페이지에 다녀와도 남도록 세션에 둔다
 const listState = Object.assign(
   { query: '', region: 'mine', kind: 'all', status: 'all' },
@@ -65,6 +66,7 @@ const currentTab = () => route().tab;
 
 function render() {
   if (!data) return;
+  lastPerm = 'Notification' in window ? Notification.permission : 'none';
   const { tab, param } = route();
   const title = tab === 'analysis' && param ? '지역 분석' : TITLES[tab];
   titleEl.textContent = title;
@@ -499,18 +501,31 @@ view.addEventListener('click', (e) => {
 });
 
 async function handlePush(action, button) {
-  button.disabled = true;
+  if (action === 'on' && pushBusy()) return;
   const label = button.textContent;
   try {
-    if (action === 'on') await enablePush((text) => (button.textContent = text));
-    else if (action === 'off') await disablePush();
-    else await testNotification();
+    // 권한 묻기는 버튼이 disabled 되기 전에 클릭 직후 동기로 시작해야 브라우저가 막지 않는다
+    const task =
+      action === 'on'
+        ? enablePush((text) => (button.textContent = text))
+        : action === 'off'
+          ? disablePush()
+          : testNotification();
+    button.disabled = true;
+    await task;
   } catch (e) {
-    alert(e instanceof Error ? e.message : String(e));
+    if (action !== 'on') alert(e instanceof Error ? e.message : String(e));
   }
   button.textContent = label;
   render();
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || pushBusy() || !('Notification' in window)) return;
+  if (Notification.permission !== lastPerm && ['fav', 'settings', 'list'].includes(currentTab())) {
+    render();
+  }
+});
 
 window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);

@@ -121,6 +121,7 @@ h1, h2, h3, p { margin: 0; }
 
 /* 켜 둔 알림이 꺼졌을 때 */
 .push-warn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px; line-height: 1.5; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.push-msg { white-space: pre-line; }
 .push-lost { display: block; margin-bottom: 12px; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--danger) 10%, var(--card)); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); }
 .push-lost b { display: block; font-size: 14px; color: var(--danger); }
 .push-lost span { display: block; margin-top: 2px; font-size: 13px; color: var(--sub); }
