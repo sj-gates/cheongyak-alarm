@@ -140,16 +140,16 @@ async function saveSubscription(docId, sub) {
 async function askWorker() {
   const reg = await navigator.serviceWorker.ready;
   const worker = reg.active;
-  if (!worker) return 'none';
+  if (!worker) return { result: 'none' };
   return new Promise((resolve) => {
     const done = (e) => {
       if (e.data?.type !== 'cy-sync') return;
       navigator.serviceWorker.removeEventListener('message', done);
-      resolve(e.data.result);
+      resolve({ result: e.data.result, message: e.data.message });
     };
     navigator.serviceWorker.addEventListener('message', done);
     worker.postMessage({ type: 'cy-sync' });
-    setTimeout(() => resolve('timeout'), 20000);
+    setTimeout(() => resolve({ result: 'timeout' }), 20000);
   });
 }
 
@@ -171,18 +171,79 @@ async function currentSubscription() {
   return reg ? reg.pushManager.getSubscription() : null;
 }
 
-/** 알림 켜기: 권한 요청 → 구독 → 저장 */
+/** 단계마다 시간 제한: 멈추면 버튼이 잠긴 채로 남지 않고 어느 단계인지 알려 준다 */
+function step(name, promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('시간 초과')), ms)),
+  ]).catch((e) => {
+    const err = new Error(`${name}에서 멈췄어요 (${e?.message ?? e})`);
+    err.step = name;
+    err.detail = `${e?.name ?? ''} ${e?.message ?? e}`.trim();
+    throw err;
+  });
+}
+
+/**
+ * 휴대폰에서 알림 켜기가 실패하면 원인을 알 수 있게 알림 서버에 짧게 남긴다 (단계 · 오류 · 브라우저 종류 · 권한 상태).
+ * 개인 정보는 없고, 사이트에서는 읽을 수 없다 (push/firestore.rules 의 clientlog).
+ */
+export function reportPushProblem(stepName, detail) {
+  if (!pushConfigured()) return;
+  const body = {
+    fields: {
+      step: { stringValue: String(stepName).slice(0, 60) },
+      detail: { stringValue: String(detail).slice(0, 300) },
+      client: { stringValue: clientLabel().slice(0, 120) },
+      perm: { stringValue: 'Notification' in window ? Notification.permission : 'none' },
+      at: { timestampValue: new Date().toISOString() },
+    },
+  };
+  fetch(`https://firestore.googleapis.com/v1/projects/${PUSH.firebaseProjectId}/databases/(default)/documents/clientlog?key=${PUSH.firebaseApiKey}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(() => {});
+}
+
+/** 알림 켜기: 서비스 워커 → 권한 → 알림 주소 → 서버 저장. 어느 단계든 멈추거나 실패하면 이유를 보여 주고 남긴다 */
 export async function enablePush() {
-  const reg = await navigator.serviceWorker.register(SW_URL, { scope: SCOPE.pathname });
-  await navigator.serviceWorker.ready;
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') throw new Error('알림 권한이 허용되지 않았어요.');
-  const sub = (await reg.pushManager.getSubscription()) ?? (await subscribe(reg));
-  // 예전에 켰다가 꺼진 기기면 같은 문서를 다시 쓴다
-  const docId = readState().docId ?? (await sha256(sub.endpoint));
-  await saveSubscription(docId, sub);
-  writeState({ docId, syncedAt: Date.now() });
-  registerPeriodicCheck().catch(() => {});
+  try {
+    const reg = await step('알림 준비(서비스 워커)', navigator.serviceWorker.register(SW_URL, { scope: SCOPE.pathname }).then(() => navigator.serviceWorker.ready), 15000);
+    const permission = await step('알림 권한 묻기', Notification.requestPermission(), 120000);
+    if (permission !== 'granted') {
+      const err = new Error(
+        permission === 'denied'
+          ? '알림이 차단돼 있어요. 휴대폰 설정 → 애플리케이션 → 청약알림(또는 크롬) → 알림을 허용한 뒤 다시 눌러 주세요.'
+          : '알림 권한을 허용해야 알림을 받을 수 있어요. 다시 눌러서 "허용"을 골라 주세요.'
+      );
+      err.step = '알림 권한';
+      err.detail = permission;
+      throw err;
+    }
+    // 알림 주소: 남아 있는 옛 주소는 끊겼을 수 있어서 늘 새로 만든다 (실패하면 옛 것을 지우고 한 번 더)
+    let sub;
+    try {
+      const old = await step('옛 알림 주소 정리', reg.pushManager.getSubscription(), 10000);
+      if (old) await step('옛 알림 주소 정리', old.unsubscribe(), 10000).catch(() => {});
+      sub = await step('알림 주소 만들기', subscribe(reg), 30000);
+    } catch (first) {
+      const again = await reg.pushManager.getSubscription().catch(() => null);
+      await again?.unsubscribe().catch(() => {});
+      sub = await step('알림 주소 만들기(다시)', subscribe(reg), 30000).catch((e) => {
+        e.detail = `${first.detail ?? first.message} → ${e.detail ?? e.message}`;
+        throw e;
+      });
+    }
+    // 예전에 켰다가 꺼진 기기면 같은 문서를 다시 쓴다
+    const docId = readState().docId ?? (await sha256(sub.endpoint));
+    await step('알림 서버에 저장', saveSubscription(docId, sub), 20000);
+    writeState({ docId, syncedAt: Date.now(), lastResult: 'ok' });
+    registerPeriodicCheck().catch(() => {});
+  } catch (e) {
+    reportPushProblem(e.step ?? '알 수 없음', e.detail ?? e.message);
+    throw e;
+  }
 }
 
 /** 알림 끄기: 저장된 구독 지우고 브라우저 구독도 해제 */
@@ -202,8 +263,10 @@ export async function syncSubscription() {
   const { docId } = readState();
   if (!docId || !pushConfigured() || !pushEnabled()) return;
   await writeMeta(docId);
-  const result = await askWorker();
-  if (result !== 'error' && result !== 'none' && result !== 'timeout') writeState({ ...readState(), syncedAt: Date.now() });
+  const { result, message } = await askWorker();
+  const ok = result !== 'error' && result !== 'none' && result !== 'timeout' && result !== 'blocked';
+  writeState({ ...readState(), ...(ok ? { syncedAt: Date.now() } : {}), lastResult: result, lastCheck: Date.now() });
+  if (!ok) reportPushProblem(`열 때 확인: ${result}`, message ?? '');
 }
 
 /**
@@ -225,6 +288,18 @@ export async function testNotification() {
     body: '이 기기에서 청약알림 알림을 받을 수 있어요.',
     icon: new URL('../icons/icon-192.png', import.meta.url).href,
   });
+}
+
+function statusLine() {
+  const s = readState();
+  const when = s.syncedAt ? new Date(s.syncedAt) : null;
+  const label = when ? `${when.getMonth() + 1}/${when.getDate()} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}` : '';
+  const bad = s.lastResult && ['error', 'timeout', 'blocked', 'none'].includes(s.lastResult);
+  return bad
+    ? '<p class="push-warn">알림 서버 연결을 확인하지 못했어요. "알림 끄기" 후 "알림 켜기"를 다시 눌러 주세요.</p>'
+    : label
+      ? `<p class="hint" style="margin-top:4px">알림 서버 연결 확인: ${label}</p>`
+      : '';
 }
 
 /** 공고 목록 위 경고: 켜 둔 알림이 꺼졌을 때만 */
@@ -251,6 +326,7 @@ export function pushCardHtml() {
   return `
   <div class="card push-card">
     <div class="push-head"><b>이 기기 알림</b><span class="push-state ${on ? 'on' : ''}">${on ? '켜짐' : '꺼짐'}</span></div>
+    ${on ? statusLine() : ''}
     <p class="hint" style="margin-top:4px">찜한 공고는 청약 접수 전날 밤 10시와 당일 오전 10시에, 조건에 맞는 새 공고는 오전 10시·밤 10시에 모아서 알려 드려요.</p>
     ${body}
   </div>`;

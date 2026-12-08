@@ -203,6 +203,12 @@ export async function runNotify({ db, webpush, siteUrl, mode, force = false, dry
     }
   }
 
+  // 알림 켜기 실패 기록(clientlog)은 90일 지나면 지운다 (개인정보처리방침)
+  if (!dryRun && !testMode) {
+    const old = await db.collection('clientlog').where('at', '<', new Date(Date.now() - 90 * 86400000)).limit(200).get().catch(() => null);
+    for (const d of old?.docs ?? []) await d.ref.delete();
+  }
+
   // 보낸 기록 남기기 (시험·dry-run 은 남기지 않는다)
   if (!testMode && !dryRun) {
     await metaRef.set(

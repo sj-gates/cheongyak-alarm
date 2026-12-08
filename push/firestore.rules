@@ -26,6 +26,15 @@ service cloud.firestore {
         && (!('area' in request.resource.data) || request.resource.data.area in ['all', 'small', 'mid', 'large'])
         && (!('client' in request.resource.data) || (request.resource.data.client is string && request.resource.data.client.size() <= 120));
     }
+    // 휴대폰에서 알림 켜기가 실패한 단계·오류만 남긴다 (만들기만, 읽기·고치기 불가)
+    match /clientlog/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['step', 'detail', 'client', 'perm', 'at'])
+        && request.resource.data.step is string && request.resource.data.step.size() <= 60
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 300
+        && request.resource.data.client is string && request.resource.data.client.size() <= 120
+        && request.resource.data.perm is string && request.resource.data.perm.size() <= 10
+        && request.resource.data.at is timestamp;
+    }
     match /{document=**} {
       allow read, write: if false;
     }
