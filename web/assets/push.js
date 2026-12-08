@@ -206,11 +206,21 @@ export function reportPushProblem(stepName, detail) {
   }).catch(() => {});
 }
 
-/** 알림 켜기: 서비스 워커 → 권한 → 알림 주소 → 서버 저장. 어느 단계든 멈추거나 실패하면 이유를 보여 주고 남긴다 */
-export async function enablePush() {
+/**
+ * 알림 켜기: 서비스 워커 → 권한 → 알림 주소 → 서버 저장. 어느 단계든 멈추거나 실패하면 이유를 보여 주고 남긴다.
+ * progress(text): 지금 하는 단계를 버튼에 보여 준다 (오래 걸려도 멈춘 것처럼 보이지 않게)
+ */
+export async function enablePush(progress = () => {}) {
+  reportPushProblem('누름', `권한 ${'Notification' in window ? Notification.permission : 'none'} · 서비스워커 ${navigator.serviceWorker?.controller ? '있음' : '없음'}`);
   try {
+    progress('준비 중…');
     const reg = await step('알림 준비(서비스 워커)', navigator.serviceWorker.register(SW_URL, { scope: SCOPE.pathname }).then(() => navigator.serviceWorker.ready), 15000);
-    const permission = await step('알림 권한 묻기', Notification.requestPermission(), 120000);
+    progress('알림 권한 확인 중…');
+    // 이미 허용돼 있으면 묻지 않는다. 묻는 창은 크롬이 조용히 숨길 때가 있어(홈 화면 앱에선 안 보임) 20초만 기다린다
+    const permission =
+      Notification.permission === 'granted'
+        ? 'granted'
+        : await step('알림 권한 묻기(권한 창이 안 보였을 수 있어요)', Notification.requestPermission(), 20000);
     if (permission !== 'granted') {
       const err = new Error(
         permission === 'denied'
@@ -223,22 +233,26 @@ export async function enablePush() {
     }
     // 알림 주소: 남아 있는 옛 주소는 끊겼을 수 있어서 늘 새로 만든다 (실패하면 옛 것을 지우고 한 번 더)
     let sub;
+    progress('알림 주소 만드는 중…');
     try {
-      const old = await step('옛 알림 주소 정리', reg.pushManager.getSubscription(), 10000);
-      if (old) await step('옛 알림 주소 정리', old.unsubscribe(), 10000).catch(() => {});
-      sub = await step('알림 주소 만들기', subscribe(reg), 30000);
+      const old = await step('옛 알림 주소 정리', reg.pushManager.getSubscription(), 8000);
+      if (old) await step('옛 알림 주소 정리', old.unsubscribe(), 8000).catch(() => {});
+      sub = await step('알림 주소 만들기', subscribe(reg), 15000);
     } catch (first) {
+      progress('한 번 더 시도 중…');
       const again = await reg.pushManager.getSubscription().catch(() => null);
       await again?.unsubscribe().catch(() => {});
-      sub = await step('알림 주소 만들기(다시)', subscribe(reg), 30000).catch((e) => {
+      sub = await step('알림 주소 만들기(다시)', subscribe(reg), 15000).catch((e) => {
         e.detail = `${first.detail ?? first.message} → ${e.detail ?? e.message}`;
         throw e;
       });
     }
     // 예전에 켰다가 꺼진 기기면 같은 문서를 다시 쓴다
     const docId = readState().docId ?? (await sha256(sub.endpoint));
-    await step('알림 서버에 저장', saveSubscription(docId, sub), 20000);
+    progress('알림 서버에 저장 중…');
+    await step('알림 서버에 저장', saveSubscription(docId, sub), 15000);
     writeState({ docId, syncedAt: Date.now(), lastResult: 'ok' });
+    reportPushProblem('성공', clientLabel());
     registerPeriodicCheck().catch(() => {});
   } catch (e) {
     reportPushProblem(e.step ?? '알 수 없음', e.detail ?? e.message);
@@ -308,6 +322,17 @@ export function pushWarningHtml() {
   return '<a class="push-lost" href="#/fav"><b>알림이 꺼졌어요</b><span>찜한 공고 알림을 받으려면 눌러서 다시 켜 주세요</span></a>';
 }
 
+/** 알림이 꺼져 있을 때 카드 아래 작은 상태 한 줄: 권한 · 서비스 워커 · 알림 주소 (안 될 때 캡처해 주시면 원인을 안다) */
+export async function paintPushDiag() {
+  const el = document.getElementById('push-diag');
+  if (!el) return;
+  const perm = 'Notification' in window ? Notification.permission : '없음';
+  const reg = await navigator.serviceWorker?.getRegistration(SCOPE.pathname).catch(() => null);
+  const sub = reg ? await reg.pushManager.getSubscription().catch(() => null) : null;
+  const permKo = { granted: '허용', denied: '차단', default: '안 물어봄' }[perm] ?? perm;
+  el.textContent = `상태: 권한 ${permKo} · 서비스워커 ${reg?.active ? '켜짐' : '없음'} · 알림 주소 ${sub ? '있음' : '없음'} · 서버 ${readState().docId ? '기록 있음' : '기록 없음'}`;
+}
+
 /** 알림 설정 카드 (찜 탭·설정 탭 공용). 설정 전(Firebase 미설정)이면 빈 문자열 */
 export function pushCardHtml() {
   const support = pushSupport();
@@ -327,6 +352,7 @@ export function pushCardHtml() {
   <div class="card push-card">
     <div class="push-head"><b>이 기기 알림</b><span class="push-state ${on ? 'on' : ''}">${on ? '켜짐' : '꺼짐'}</span></div>
     ${on ? statusLine() : ''}
+    ${on ? '' : '<p class="push-diag" id="push-diag"></p>'}
     <p class="hint" style="margin-top:4px">찜한 공고는 청약 접수 전날 밤 10시와 당일 오전 10시에, 조건에 맞는 새 공고는 오전 10시·밤 10시에 모아서 알려 드려요.</p>
     ${body}
   </div>`;

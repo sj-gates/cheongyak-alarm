@@ -27,7 +27,7 @@ import {
   todayStr,
 } from './common.js';
 import { hideBanner, installBannerHtml, installCardHtml, onInstallChange, promptInstall } from './install.js';
-import { disablePush, enablePush, pushCardHtml, pushEnabled, pushWarningHtml, registerServiceWorker, syncDaily, syncSubscription, testNotification } from './push.js';
+import { disablePush, enablePush, paintPushDiag, pushCardHtml, pushEnabled, pushWarningHtml, registerServiceWorker, syncDaily, syncSubscription, testNotification } from './push.js';
 const NEW_WINDOW_MS = 48 * 60 * 60 * 1000;
 const STATUS_FILTERS = ['all', 'open', 'upcoming', 'waiting', 'closed'];
 const TITLES = { list: '청약 공고', fav: '찜한 공고', analysis: '찜 분석', settings: '설정' };
@@ -73,6 +73,7 @@ function render() {
   updateFavCount();
   if (tab === 'analysis' && param) return renderAnalysisOne(param);
   ({ list: renderList, fav: renderFav, analysis: renderAnalysis, settings: renderSettings })[tab]();
+  paintPushDiag().catch(() => {});
 }
 
 function updateFavCount() {
@@ -499,13 +500,15 @@ view.addEventListener('click', (e) => {
 
 async function handlePush(action, button) {
   button.disabled = true;
+  const label = button.textContent;
   try {
-    if (action === 'on') await enablePush();
+    if (action === 'on') await enablePush((text) => (button.textContent = text));
     else if (action === 'off') await disablePush();
     else await testNotification();
   } catch (e) {
     alert(e instanceof Error ? e.message : String(e));
   }
+  button.textContent = label;
   render();
 }
 
