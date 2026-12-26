@@ -41,6 +41,13 @@
       "expo-background-task",
       "expo-web-browser",
       "expo-font"
-    ]
+    ],
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "8b8fc316-3d8b-422e-9101-cb53c35b977f"
+      }
+    },
+    "owner": "sjgatess-team"
   }
 }
