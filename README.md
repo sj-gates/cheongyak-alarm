@@ -95,13 +95,13 @@ npx serve web
 그 키를 `web/assets/config.js` 의 `KAKAO_JS_KEY` 에 넣는다. 비어 있으면 구글 지도로 보여 준다.
 
 **웹 알림 (웹 푸시): 찜한 공고 접수일 + 조건에 맞는 새 공고**
-- 찜 탭·설정 탭의 **알림 켜기** → 이 기기의 알림 주소, 찜한 공고 key, 새 공고 알림 조건(공고 종류·지역·최대 분양가·전용면적)만 Firebase Firestore(`subscribers`)에 저장한다.
+- 찜 탭·설정 탭의 **알림 켜기** → 이 기기의 알림 주소, 찜한 공고 key, 새 공고 알림 조건(공고 종류·지역·최대 분양가·전용면적)만 `subs` 함수(`push/route/subs.js`)를 거쳐 Firebase Firestore(`subscribers`)에 저장한다. 함수가 출처·횟수·하루 한도·알림 주소를 검사한다(`push/route/guard.js`).
 - 새 공고 알림: 지난 발송 뒤 새로 올라온 공고(웹 빌드의 firstSeen) 가운데 조건에 맞는 것을 보낸다. 어디까지 보냈는지는 `meta/push` 문서에 남긴다. 규칙을 바꾸면 `push/` 에서 `npx firebase-tools deploy --only firestore:rules --project cheongyak-alarm`.
 - Firebase 예약 함수(`push/route/index.js`)가 매일 오전 10시(오늘 접수·오늘 마감)·밤 10시(내일 접수)에 보낸다. `.github/workflows/push.yml` 은 손으로 돌리는 시험용.
 - 아이폰은 사파리에서 **홈 화면에 추가**한 뒤 그 아이콘으로 열어야 알림을 켤 수 있다 (iOS 16.4+). 안드로이드 크롬·PC 는 바로 된다.
 - 설정 (한 번만)
   1. Firebase 콘솔에서 프로젝트 만들기 → Firestore Database 만들기(위치 asia-northeast3) → 규칙에 `push/firestore.rules` 붙여넣기
-  2. 프로젝트 설정 → 내 앱에 웹 앱 추가 → `projectId`, `apiKey` 를 `web/assets/config.js` 의 `PUSH` 에 넣기 (공개용 값)
+  2. 프로젝트 설정 → 내 앱에 웹 앱 추가 → 배포된 `subs` 함수 주소를 `web/assets/config.js` 의 `PUSH.subsUrl` · `web/sw.js` · `src/lib/config.ts` 에 넣기
   3. 프로젝트 설정 → 서비스 계정 → 새 비공개 키 생성 → JSON 내용 전체를 GitHub Secret `FIREBASE_SERVICE_ACCOUNT` 에
   4. `.env.push.local` 의 `VAPID_PRIVATE_KEY` 값을 GitHub Secret `VAPID_PRIVATE_KEY` 에 (공개 키는 이미 config.js 에 있다)
 - 시험: Actions → 찜한 공고 웹 알림 → Run workflow (dry_run 을 켜면 보내지 않고 누구에게 무엇을 보낼지만 출력)

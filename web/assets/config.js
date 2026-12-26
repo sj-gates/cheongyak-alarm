@@ -17,11 +17,11 @@ export const ANALYTICS_TOKEN = '';
 //   listSlot / detailSlot: 애드센스 → 광고 → 광고 단위별 "data-ad-slot" 숫자
 export const ADSENSE = { client: '', listSlot: '', detailSlot: '' };
 
-// 찜한 공고 웹 푸시 알림 (push/send.ts 가 보낸다). Firebase 값은 Firebase 콘솔 → 프로젝트 설정 → 내 앱(웹)에서.
-// 셋 중 하나라도 비어 있으면 알림 켜기 버튼이 나오지 않는다.
+// 찜한 공고 · 새 공고 웹 푸시 알림 (Firebase 예약 함수가 보낸다).
+// 하나라도 비어 있으면 알림 켜기 버튼이 나오지 않는다.
 export const PUSH = {
-  firebaseProjectId: 'cheongyak-alarm',
-  firebaseApiKey: 'AIzaSyDuQgFbSrR58b_QqAUUCN-HGbTnkzEgd5M',
+  // 알림 구독을 저장하는 Firebase 함수 (push/route/subs.js). sw.js 의 SUBS_URL 과 같게
+  subsUrl: 'https://asia-northeast3-cheongyak-alarm.cloudfunctions.net/subs',
   // 알림 서명용 공개 키 (짝이 되는 비밀 키는 GitHub Secret VAPID_PRIVATE_KEY 에만 있다)
   vapidPublicKey: 'BBDdHoByCoSo65A4S3hd3zuZgwLPkoUHjl2b_Ju_qnq3ClwzO4B9ESHxbnbMmtAPnn_HyNzK0XpI4Ig5XasM9pY',
 };

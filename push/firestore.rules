@@ -1,7 +1,6 @@
 // Firebase 콘솔 → Firestore Database → 규칙 에 붙여넣는다.
-// 사이트(브라우저)와 앱은 자기 기기의 구독 문서(알림 주소 · 찜 · 새 공고 알림 조건)만 만들고·고치고·지울 수 있고, 다른 사람 것은 읽을 수 없다.
-// 문서 id 는 알림 주소(웹 endpoint · 앱 FCM 토큰)의 SHA-256 이라 그 기기만 알 수 있다.
-// 알림을 보내는 Firebase 함수·GitHub Actions 는 관리자 권한으로 읽으므로 규칙과 상관없다.
+// 사이트와 앱은 Firestore 를 직접 쓰지 않고 subs 함수(push/route/subs.js)를 거친다. 함수는 관리자 권한이라 규칙과 상관없다.
+// 아래에서 열어 둔 건 예전 버전(직접 쓰던 때)이 새 버전으로 바뀔 때까지 알림이 끊기지 않게 하는 것이고, 정한 날이 지나면 저절로 모두 닫힌다.
 rules_version = '2';
 service cloud.firestore {
   // 웹과 앱이 같이 쓰는 칸: 찜 + 새 공고 알림 조건 (조건은 없어도 된다)
@@ -17,7 +16,9 @@ service cloud.firestore {
   // 웹 푸시 (브라우저·홈 화면 앱)
   function webOk(d) {
     return d.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'favorites', 'updatedAt', 'newNotice', 'kinds', 'regions', 'maxPrice', 'area', 'client'])
-      && d.endpoint is string && d.endpoint.matches('^https://.{10,900}$')
+      // 진짜 웹 푸시 서버만 (push/route/guard.js 와 같게)
+      && d.endpoint is string && d.endpoint.size() <= 1000
+      && d.endpoint.matches('^https://((fcm|android)[.]googleapis[.]com|jmt17[.]google[.]com|([a-z0-9-]+[.])+(push[.]apple[.]com|push[.]services[.]mozilla[.]com|notify[.]windows[.]com))/.+$')
       && d.p256dh is string && d.p256dh.size() < 200
       && d.auth is string && d.auth.size() < 100
       && (!('area' in d) || d.area in ['all', 'small', 'mid', 'large']);
@@ -32,24 +33,19 @@ service cloud.firestore {
       && (!('specials' in d) || (d.specials is list && d.specials.size() <= 10));
   }
 
+  // 예전 버전을 봐주는 기간
+  function legacy() {
+    return request.time < timestamp.date(2027, 2, 1);
+  }
+
   match /databases/{database}/documents {
     match /subscribers/{id} {
-      // 자기 문서만 확인할 수 있다 (id 를 아는 건 그 기기뿐). 알림이 끊겼는지(dead) 보고 스스로 다시 잇는 데 쓴다
-      allow get: if id.matches('^[0-9a-f]{64}$');
-      allow list: if false;
-      allow delete: if id.matches('^[0-9a-f]{64}$');
-      allow create, update: if id.matches('^[0-9a-f]{64}$')
+      // 이미 있는 자기 문서만 확인하고·고치고·지울 수 있다 (id 를 아는 건 그 기기뿐). 새로 만들기는 subs 함수만 한다
+      allow get, delete: if legacy() && id.matches('^[0-9a-f]{64}$');
+      allow list, create: if false;
+      allow update: if legacy() && id.matches('^[0-9a-f]{64}$')
         && commonOk(request.resource.data)
         && (webOk(request.resource.data) || appOk(request.resource.data));
-    }
-    // 휴대폰에서 알림 켜기가 실패한 단계·오류만 남긴다 (만들기만, 읽기·고치기 불가)
-    match /clientlog/{id} {
-      allow create: if request.resource.data.keys().hasOnly(['step', 'detail', 'client', 'perm', 'at'])
-        && request.resource.data.step is string && request.resource.data.step.size() <= 60
-        && request.resource.data.detail is string && request.resource.data.detail.size() <= 300
-        && request.resource.data.client is string && request.resource.data.client.size() <= 120
-        && request.resource.data.perm is string && request.resource.data.perm.size() <= 10
-        && request.resource.data.at is timestamp;
     }
     match /{document=**} {
       allow read, write: if false;

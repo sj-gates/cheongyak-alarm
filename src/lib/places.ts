@@ -4,7 +4,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { ROUTE_URL } from './config';
+import { API_HEADERS, ROUTE_URL } from './config';
 import { request } from './site';
 
 export interface Point {
@@ -86,7 +86,7 @@ export async function fetchRoute(from: Point, to: Point): Promise<RouteResult> {
 
   const res = await request(ROUTE_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: API_HEADERS,
     body: JSON.stringify({ from: { lat: from.lat, lng: from.lng }, to: { lat: to.lat, lng: to.lng } }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

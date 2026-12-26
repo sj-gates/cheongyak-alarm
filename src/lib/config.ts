@@ -7,11 +7,11 @@ export const WEB_BASE = 'https://sj-gates.github.io/cheongyak-alarm';
 /** 내 장소 → 공고 길찾기 (push/route/index.js 의 route) */
 export const ROUTE_URL = 'https://asia-northeast3-cheongyak-alarm.cloudfunctions.net/route';
 
-/** 푸시 알림 구독을 저장하는 Firestore. 자기 기기 문서만 쓸 수 있게 규칙(push/firestore.rules)으로 막혀 있다 */
-export const FIREBASE = {
-  projectId: 'cheongyak-alarm',
-  apiKey: 'AIzaSyDuQgFbSrR58b_QqAUUCN-HGbTnkzEgd5M',
-};
+/** 푸시 알림 구독 저장 (push/route/index.js 의 subs) */
+export const SUBS_URL = 'https://asia-northeast3-cheongyak-alarm.cloudfunctions.net/subs';
+
+/** 서버 함수를 부를 때 붙이는 머리글. 앱에서 온 요청임을 알린다 (push/route/guard.js 의 APP_HEADER) */
+export const API_HEADERS = { 'Content-Type': 'application/json', 'X-Cheongyak': 'app' };
 
 export const PRIVACY_URL = `${WEB_BASE}/privacy.html`;
 export const CONTACT_URL = 'https://github.com/sj-gates/cheongyak-alarm/issues';

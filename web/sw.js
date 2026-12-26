@@ -2,11 +2,13 @@
 // 알림은 Firebase 예약 함수(push/route)가 매일 오전·밤 10시에 보낸다: { title, body, url, tag }
 
 const CACHE = 'cy-offline-v1';
-// 사이트가 알림을 켤 때 남겨 둔 메모 (push.js): 알림 서버 문서 주소 · 공개 키 · 찜·조건
+// 사이트가 알림을 켤 때 남겨 둔 메모 (push.js): 알림 서버 문서 id · 공개 키 · 찜·조건
 const META_CACHE = 'cy-push-meta';
 const META_URL = new URL('push-meta', self.registration.scope).href;
 const LOCAL_URL = new URL('push-local', self.registration.scope).href; // 이 기기에서 마지막으로 확인한 것
 const SYNC_TAG = 'cy-sync';
+// 알림 구독을 저장하는 Firebase 함수 (assets/config.js 의 PUSH.subsUrl 과 같게)
+const SUBS_URL = 'https://asia-northeast3-cheongyak-alarm.cloudfunctions.net/subs';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) =>
@@ -92,6 +94,10 @@ function vapidBytes(vapid) {
 const str = (f) => f?.stringValue;
 const strs = (f) => (f?.arrayValue?.values ?? []).map((v) => v.stringValue);
 
+function callSubs(body) {
+  return fetch(SUBS_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
 /**
  * via: page(사이트를 열었을 때) · periodic(백그라운드) · push(알림을 받을 때) · change(브라우저가 주소를 바꿈)
  * 돌려주는 값: 'ok' | 'fixed' | 'saved' | 'off' | 'blocked'
@@ -99,15 +105,18 @@ const strs = (f) => (f?.arrayValue?.values ?? []).map((v) => v.stringValue);
 async function syncPush(via, newSub) {
   const meta = await readJsonCache(META_URL);
   if (!meta) return 'off'; // 알림을 안 켰다
-  const { docUrl, vapid, fields } = meta;
+  const { vapid, fields } = meta;
+  // 예전 메모에는 id 대신 문서 주소가 들어 있다
+  const id = meta.docId ?? meta.docUrl?.match(/subscribers\/([0-9a-f]{64})/)?.[1];
+  if (!id) return 'off';
   const pm = self.registration.pushManager;
   const permission = await pm.permissionState({ userVisibleOnly: true, applicationServerKey: vapidBytes(vapid) }).catch(() => 'granted');
   if (permission !== 'granted') return 'blocked'; // 권한이 없으면 아무것도 할 수 없다 (사이트를 열면 경고가 뜬다)
 
   // 서버 문서: 없거나(예전 방식으로 지워짐) 끊김 표시면 고쳐야 한다
-  const res = await fetch(docUrl, { cache: 'no-store' });
-  if (!res.ok && res.status !== 404) throw new Error(`알림 서버 확인 실패 ${res.status}`);
-  const doc = res.ok ? await res.json() : null;
+  const res = await callSubs({ op: 'get', id });
+  if (!res.ok) throw new Error(`알림 서버 확인 실패 ${res.status}`);
+  const { doc } = await res.json();
   const dead = !doc || doc.fields?.dead?.booleanValue === true;
   const deadSince = doc?.fields?.deadAt?.timestampValue;
 
@@ -123,19 +132,16 @@ async function syncPush(via, newSub) {
   const changed = !doc || str(doc.fields?.endpoint) !== endpoint;
   // 백그라운드·알림 수신 때는 고칠 게 있을 때만 저장한다 (사이트를 열 때는 찜·조건이 바뀌었을 수 있어서 늘 저장)
   if (dead || changed || via === 'page' || via === 'change') {
-    const save = await fetch(docUrl, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          ...fields,
-          endpoint: { stringValue: endpoint },
-          p256dh: { stringValue: keys.p256dh },
-          auth: { stringValue: keys.auth },
-          client: { stringValue: `${meta.client ?? '?'} · ${via}${dead ? ' · 다시 연결' : ''}`.slice(0, 120) },
-          updatedAt: { timestampValue: new Date().toISOString() },
-        },
-      }),
+    const save = await callSubs({
+      op: 'save',
+      id,
+      fields: {
+        ...fields,
+        endpoint: { stringValue: endpoint },
+        p256dh: { stringValue: keys.p256dh },
+        auth: { stringValue: keys.auth },
+        client: { stringValue: `${meta.client ?? '?'} · ${via}${dead ? ' · 다시 연결' : ''}`.slice(0, 120) },
+      },
     });
     if (!save.ok) throw new Error(`알림 서버 저장 실패 ${save.status}`);
   }

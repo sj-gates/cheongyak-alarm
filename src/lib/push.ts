@@ -1,7 +1,7 @@
 /**
  * 알림 맞추기. 찜·조건이 바뀌거나 공고를 새로 받을 때 syncAlerts 를 부른다.
  *
- *   안드로이드: 이 기기의 FCM 토큰과 찜·조건을 Firestore subscribers 에 저장한다. 매일 오전·밤 10시에 서버(push/route)가 보낸다.
+ *   안드로이드: 이 기기의 FCM 토큰과 찜·조건을 subs 함수를 거쳐 저장한다. 매일 오전·밤 10시에 서버(push/route)가 보낸다.
  *   서버에 저장하지 못했을 때(인터넷 끊김, 구글 플레이 서비스 없음, 아이폰): 찜 일정은 휴대폰에 예약해 두고,
  *   새 공고는 백그라운드 확인(check.ts)이 알린다. 다음에 저장이 되면 예약은 지운다.
  */
@@ -11,7 +11,7 @@ import * as Crypto from 'expo-crypto';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { FIREBASE } from './config';
+import { API_HEADERS, SUBS_URL } from './config';
 import { todayStr } from './dates';
 import { getPermissionState, rescheduleFavoriteAlerts } from './notifications';
 import { errorMessage, request } from './site';
@@ -21,7 +21,7 @@ import type { Notice, Settings } from './types';
 const STATE_KEY = 'push.v1';
 /** 바뀐 게 없어도 이만큼 지나면 다시 저장한다 (서버가 '끊김'으로 표시했으면 풀린다) */
 const RESAVE_MS = 12 * 3600 * 1000;
-const MAX_FAVORITES = 100; // firestore.rules 와 같게
+const MAX_FAVORITES = 100; // push/route/subs.js 와 같게
 
 export interface PushState {
   /** 지금 찜·조건이 서버에 저장돼 있다 = 서버가 알림을 보낸다 */
@@ -43,8 +43,7 @@ export async function loadPushState(): Promise<PushState> {
 
 const savePushState = (s: PushState) => AsyncStorage.setItem(STATE_KEY, JSON.stringify(s));
 
-const docUrl = (id: string) =>
-  `https://firestore.googleapis.com/v1/projects/${FIREBASE.projectId}/databases/(default)/documents/subscribers/${id}?key=${FIREBASE.apiKey}`;
+const callSubs = (body: object) => request(SUBS_URL, { method: 'POST', headers: API_HEADERS, body: JSON.stringify(body) }, 15000);
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -80,8 +79,8 @@ export function subscriptionFields(s: Settings, favorites: Notice[], today = tod
 }
 
 async function deleteDoc(id: string) {
-  const res = await request(docUrl(id), { method: 'DELETE' }, 15000);
-  if (!res.ok && res.status !== 404) throw new Error(`알림 정보를 지우지 못했어요 (HTTP ${res.status})`);
+  const res = await callSubs({ op: 'delete', id });
+  if (!res.ok) throw new Error(`알림 정보를 지우지 못했어요 (HTTP ${res.status})`);
 }
 
 async function syncServer(settings: Settings, favorites: Notice[]): Promise<PushState> {
@@ -101,22 +100,15 @@ async function syncServer(settings: Settings, favorites: Notice[]): Promise<Push
   const saved = JSON.stringify(fields);
   if (prev.active && prev.docId === docId && prev.saved === saved && Date.now() - (prev.at ?? 0) < RESAVE_MS) return prev;
 
-  const res = await request(
-    docUrl(docId),
-    {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          ...fields,
-          fcm: { stringValue: String(token) },
-          client: { stringValue: `앱 ${Constants.expoConfig?.version ?? ''} · Android ${Platform.Version}`.slice(0, 120) },
-          updatedAt: { timestampValue: new Date().toISOString() },
-        },
-      }),
+  const res = await callSubs({
+    op: 'save',
+    id: docId,
+    fields: {
+      ...fields,
+      fcm: { stringValue: String(token) },
+      client: { stringValue: `앱 ${Constants.expoConfig?.version ?? ''} · Android ${Platform.Version}`.slice(0, 120) },
     },
-    15000
-  );
+  });
   if (!res.ok) throw new Error(`알림 설정을 저장하지 못했어요 (HTTP ${res.status})`);
   // 토큰이 바뀌었으면 예전 문서는 지운다 (같은 알림이 두 번 오지 않게)
   if (prev.docId && prev.docId !== docId) await deleteDoc(prev.docId).catch(() => {});

@@ -1,5 +1,5 @@
 // 웹 푸시 알림 켜기·끄기.
-// 이 기기의 알림 주소(구독), 찜한 공고 목록, 새 공고 알림 조건만 Firebase Firestore 에 저장하고,
+// 이 기기의 알림 주소(구독), 찜한 공고 목록, 새 공고 알림 조건만 subs 함수를 거쳐 Firebase 에 저장하고,
 // Firebase 예약 함수(push/route)가 매일 오전·밤 10시에 읽어서 찜한 공고 접수일과 조건에 맞는 새 공고를 알린다.
 import { PUSH } from './config.js';
 import { esc, getFavorites, readSettings } from './common.js';
@@ -32,7 +32,7 @@ function writeState(v) {
 }
 
 export function pushConfigured() {
-  return !!(PUSH.firebaseProjectId && PUSH.firebaseApiKey && PUSH.vapidPublicKey);
+  return !!(PUSH.subsUrl && PUSH.vapidPublicKey);
 }
 
 /** 'ok' | 'unconfigured' | 'unsupported' | 'ios-install' | 'denied' */
@@ -74,8 +74,9 @@ async function sha256(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function docUrl(docId) {
-  return `https://firestore.googleapis.com/v1/projects/${PUSH.firebaseProjectId}/databases/(default)/documents/subscribers/${docId}?key=${PUSH.firebaseApiKey}`;
+/** 알림 서버(subs 함수)에 저장 · 삭제 · 기록 */
+function callSubs(body) {
+  return fetch(PUSH.subsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 }
 
 /** 어떤 브라우저에서 켰는지 (알림이 끊길 때 원인을 찾으려고 서버 기록에 남긴다): "Chrome 141 · Android · 앱" */
@@ -112,28 +113,25 @@ async function writeMeta(docId) {
   await caches
     .open(META_CACHE)
     .then((c) =>
-      c.put(META_URL, new Response(JSON.stringify({ docUrl: docUrl(docId), vapid: PUSH.vapidPublicKey, fields: conditionFields(), client: clientLabel() })))
+      c.put(META_URL, new Response(JSON.stringify({ docId, vapid: PUSH.vapidPublicKey, fields: conditionFields(), client: clientLabel() })))
     );
 }
 
 async function saveSubscription(docId, sub) {
   const { endpoint, keys } = sub.toJSON();
   if (!keys?.p256dh || !keys?.auth) throw new Error('이 브라우저에서 알림 암호화 키를 만들지 못했어요.');
-  const body = {
+  const res = await callSubs({
+    op: 'save',
+    id: docId,
     fields: {
       endpoint: { stringValue: endpoint },
       p256dh: { stringValue: keys.p256dh },
       auth: { stringValue: keys.auth },
       ...conditionFields(),
       client: { stringValue: `${clientLabel()} · 켜기`.slice(0, 120) },
-      updatedAt: { timestampValue: new Date().toISOString() },
     },
-  };
-  const res = await fetch(docUrl(docId), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
   });
+  if (res.status === 429) throw new Error('요청이 너무 많아요. 잠시 뒤 다시 눌러 주세요.');
   if (!res.ok) throw new Error(`알림 설정을 저장하지 못했어요 (${res.status})`);
   await writeMeta(docId).catch(() => {});
 }
@@ -191,23 +189,18 @@ function step(name, promise, ms) {
 
 /**
  * 휴대폰에서 알림 켜기가 실패하면 원인을 알 수 있게 알림 서버에 짧게 남긴다 (단계 · 오류 · 브라우저 종류 · 권한 상태).
- * 개인 정보는 없고, 사이트에서는 읽을 수 없다 (push/firestore.rules 의 clientlog).
+ * 개인 정보는 없고, 사이트에서는 읽을 수 없다 (push/route/subs.js 의 log).
  */
 export function reportPushProblem(stepName, detail) {
   if (!pushConfigured()) return;
-  const body = {
+  callSubs({
+    op: 'log',
     fields: {
       step: { stringValue: String(stepName).slice(0, 60) },
       detail: { stringValue: String(detail).slice(0, 300) },
       client: { stringValue: clientLabel().slice(0, 120) },
       perm: { stringValue: 'Notification' in window ? Notification.permission : 'none' },
-      at: { timestampValue: new Date().toISOString() },
     },
-  };
-  fetch(`https://firestore.googleapis.com/v1/projects/${PUSH.firebaseProjectId}/databases/(default)/documents/clientlog?key=${PUSH.firebaseApiKey}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
   }).catch(() => {});
 }
 
@@ -406,7 +399,7 @@ export async function enablePush(progress = () => {}) {
 export async function disablePush() {
   lastErrorMsg = '';
   const { docId } = readState();
-  if (docId) await fetch(docUrl(docId), { method: 'DELETE' }).catch(() => {});
+  if (docId) await callSubs({ op: 'delete', id: docId }).catch(() => {});
   const sub = await currentSubscription().catch(() => null);
   await sub?.unsubscribe().catch(() => {});
   await caches.delete(META_CACHE).catch(() => {});

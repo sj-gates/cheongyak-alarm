@@ -15,6 +15,8 @@
  * firebase-admin(Firestore·Messaging)·web-push 는 부르는 쪽이 넘겨준다 (두 곳의 설치 위치가 달라서).
  */
 
+import { pushEndpointOk } from './guard.js';
+
 const RECEIPT_KINDS = new Set(['special', 'rank1', 'rank2', 'general', 'receipt']);
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 // 처음 실행(어디까지 알렸는지 기록이 없을 때)은 최근 12시간 안에 올라온 공고만
@@ -213,6 +215,10 @@ export async function runNotify({ db, webpush, messaging, siteUrl, mode, force =
     }
 
     for (const payload of payloads) {
+      if (!fcm && !pushEndpointOk(endpoint)) {
+        log(`! 알림 서버 주소가 아니라 건너뜀 ${doc.id.slice(0, 8)}… ${String(endpoint).slice(0, 60)}`);
+        break;
+      }
       if (dryRun) {
         log(`[dry-run] ${doc.id.slice(0, 8)}… ← ${payload.title} / ${payload.body.replace(/\n/g, ' | ')}`);
         continue;

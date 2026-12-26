@@ -1,6 +1,7 @@
 /**
  * Firebase Functions
  *   route: 내 장소 → 공고 길찾기 중계 (아래)
+ *   subs: 알림 구독 저장 · 확인 · 삭제 (subs.js)
  *   notifyMorning · notifyEvening: 웹 · 앱 푸시 알림, 매일 한국 시간 오전 10시 · 밤 10시 정각 (notify.js)
  *
  * 내 장소 → 공고 길찾기 중계.
@@ -17,7 +18,11 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import webpush from 'web-push';
 
+import { ORIGINS, clientIp, dailyQuota, fromUs, rateLimiter } from './guard.js';
 import { runNotify, vapidPublicKeyFrom } from './notify.js';
+import { handleSubs } from './subs.js';
+
+initializeApp();
 
 const KAKAO_REST_KEY = defineSecret('KAKAO_REST_KEY');
 const SEOUL_BUS_KEY = defineSecret('SEOUL_BUS_KEY');
@@ -26,7 +31,6 @@ const VAPID_PRIVATE_KEY = defineSecret('VAPID_PRIVATE_KEY');
 // 공고 사이트 주소 (도메인을 옮기면 여기도 바꾼다)
 const SITE_URL = 'https://sj-gates.github.io/cheongyak-alarm';
 
-const ORIGINS = ['https://sj-gates.github.io', /^http:\/\/localhost(:\d+)?$/];
 const TIMEOUT_MS = 12_000;
 
 /** 같은 길을 여러 번 묻지 않게 잠깐 기억 (인스턴스 메모리, 10분) */
@@ -83,13 +87,20 @@ async function transit(from, to) {
 
 const settle = (p) => p.then((v) => v, (e) => ({ error: String(e?.message ?? e).slice(0, 80) }));
 
+/** POST · 우리 사이트나 앱 · 횟수 제한을 통과했는지. 아니면 여기서 답하고 false */
+function admit(req, res, limit) {
+  const status = req.method !== 'POST' ? 405 : !fromUs(req) ? 403 : !limit(clientIp(req)) ? 429 : 0;
+  if (status) res.status(status).json({ error: { 405: 'POST only', 403: 'forbidden', 429: 'too many requests' }[status] });
+  return !status;
+}
+
+const routeLimit = rateLimiter({ perMinute: 40, perDay: 500 });
+const routeQuota = dailyQuota(getFirestore, 'route', 5000);
+
 export const route = onRequest(
   { region: 'asia-northeast3', cors: ORIGINS, secrets: [KAKAO_REST_KEY, SEOUL_BUS_KEY], maxInstances: 2, memory: '256MiB', timeoutSeconds: 30 },
   async (req, res) => {
-    if (req.method !== 'POST') {
-      res.status(405).json({ error: 'POST only' });
-      return;
-    }
+    if (!admit(req, res, routeLimit)) return;
     const { from, to } = req.body ?? {};
     if (!inKorea(from) || !inKorea(to)) {
       res.status(400).json({ error: 'bad coords' });
@@ -103,6 +114,10 @@ export const route = onRequest(
       res.json(hit.body);
       return;
     }
+    if (!(await routeQuota())) {
+      res.status(429).json({ error: 'daily limit' });
+      return;
+    }
     const [c, t] = await Promise.all([settle(car(a, b)), settle(transit(a, b))]);
     const body = { car: c, transit: t, at: Date.now() };
     if (!c?.error && !t?.error) {
@@ -113,9 +128,26 @@ export const route = onRequest(
   }
 );
 
-// ── 웹 푸시 알림 (GitHub 예약 실행은 몇 시간씩 늦어서 Cloud Scheduler 로 정각에) ──
-initializeApp();
+// ── 알림 구독 ──
+const subsLimit = rateLimiter({ perMinute: 30, perDay: 500 });
+const newSubQuota = dailyQuota(getFirestore, 'newSub', 2000);
+const logQuota = dailyQuota(getFirestore, 'log', 2000);
 
+export const subs = onRequest(
+  { region: 'asia-northeast3', cors: ORIGINS, maxInstances: 2, memory: '256MiB', timeoutSeconds: 30 },
+  async (req, res) => {
+    if (!admit(req, res, subsLimit)) return;
+    try {
+      const { status, body } = await handleSubs(req.body, { db: getFirestore(), messaging: getMessaging(), allowNew: newSubQuota, allowLog: logQuota });
+      res.set('Cache-Control', 'no-store').status(status).json(body);
+    } catch (e) {
+      console.error(`subs 실패: ${e?.message ?? e}`);
+      res.status(500).json({ error: 'server' });
+    }
+  }
+);
+
+// ── 웹 푸시 알림 (GitHub 예약 실행은 몇 시간씩 늦어서 Cloud Scheduler 로 정각에) ──
 const notifyAt = (schedule, mode) =>
   onSchedule(
     { schedule, timeZone: 'Asia/Seoul', region: 'asia-northeast3', secrets: [VAPID_PRIVATE_KEY], memory: '256MiB', timeoutSeconds: 300, retryCount: 1 },
