@@ -1,5 +1,4 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,8 +13,8 @@ import {
 
 import { NoticeCard } from '@/components/NoticeCard';
 import { TodayApply } from '@/components/TodayApply';
-import { Banner, Button, Chip, EmptyState } from '@/components/ui';
-import { ALL_KINDS, KINDS } from '@/lib/categories';
+import { Button, Chip, EmptyState } from '@/components/ui';
+import { KINDS } from '@/lib/categories';
 import { timeAgo, todayStr } from '@/lib/dates';
 import { STATUS_LABEL, matchesRegion, noticeStatus, sortNotices } from '@/lib/filters';
 import { useApp } from '@/lib/store';
@@ -41,11 +40,11 @@ export default function NoticesScreen() {
   const [regionTab, setRegionTab] = useState<RegionTab>('mine');
   const [kind, setKind] = useState<Kind | 'all'>('all');
 
-  const myKinds = app.demo ? ALL_KINDS : app.settings.kinds;
+  const myKinds = app.settings.kinds;
   const myRegions = app.settings.regions;
   const today = todayStr();
 
-  // 설정에서 고른 종류만 남긴 공고 (예시 데이터는 전부)
+  // 설정에서 고른 종류만 남긴 공고
   const pool = useMemo(() => app.notices.filter((n) => myKinds.includes(n.kind)), [app.notices, myKinds]);
 
   const regionTabs = useMemo(() => {
@@ -95,54 +94,9 @@ export default function NoticesScreen() {
     );
   }
 
-  if (!app.hasKey && !app.demo) {
-    return (
-      <ScrollView style={{ backgroundColor: c.bg }} contentContainerStyle={styles.onboard}>
-        <EmptyState
-          icon="notifications-outline"
-          title="청약 알림을 시작해 볼까요?"
-          body={
-            '공공데이터포털에서 받은 인증키를 넣으면\n서울·경기 APT 분양과 무순위 공고부터\n새 공고와 일정을 알려 드려요.'
-          }>
-          <Button label="인증키 입력하러 가기" icon="key-outline" onPress={() => router.push('/settings')} />
-          <Button
-            label="예시 데이터로 둘러보기"
-            variant="secondary"
-            icon="eye-outline"
-            onPress={() => app.setDemo(true)}
-          />
-        </EmptyState>
-        <View style={[styles.steps, { backgroundColor: c.card, borderColor: c.border }]}>
-          <Text style={[styles.stepsTitle, { color: c.text }]}>인증키 받는 법</Text>
-          {[
-            'data.go.kr 로그인',
-            '"한국부동산원_청약홈 분양정보 조회 서비스" 활용신청 (자동승인)',
-            '경쟁률도 보려면 "청약접수 경쟁률 및 특별공급 신청현황" 도 신청',
-            '마이페이지 → 인증키 복사 → 앱 설정에 붙여넣기',
-          ].map((t, i) => (
-            <View key={t} style={styles.stepRow}>
-              <Text style={[styles.stepNo, { color: c.primary }]}>{i + 1}</Text>
-              <Text style={[styles.stepText, { color: c.sub }]}>{t}</Text>
-            </View>
-          ))}
-        </View>
-      </ScrollView>
-    );
-  }
-
   const header = (
     <View style={{ paddingBottom: 6 }}>
       <TodayApply favorites={Object.values(app.favorites)} />
-      {app.demo ? (
-        <View style={{ marginBottom: 10 }}>
-          <Banner
-            icon="information-circle"
-            color={c.accent}
-            text="예시 데이터를 보고 있어요. 설정에서 인증키를 넣으면 실제 공고로 바뀝니다."
-          />
-        </View>
-      ) : null}
-
       <View style={[styles.search, { backgroundColor: c.card, borderColor: c.border }]}>
         <Ionicons name="search" size={17} color={c.faint} />
         <TextInput
@@ -210,10 +164,11 @@ export default function NoticesScreen() {
         })}
       </View>
 
-      {!app.demo && app.lastCheck ? (
+      {app.lastCheck && app.notices.length > 0 ? (
         <Text style={[styles.lastCheck, { color: app.lastCheck.ok ? c.faint : c.danger }]} numberOfLines={2}>
-          {app.fetchedAt ? `${timeAgo(app.fetchedAt)} 업데이트 · ` : ''}
-          {app.lastCheck.message}
+          {app.lastCheck.ok
+            ? `청약홈 자료 ${app.updatedAt ? timeAgo(app.updatedAt) : ''} 기준 · 정부 공식 앱이 아니에요`
+            : `새로 받지 못했어요 · ${app.lastCheck.message}`}
         </Text>
       ) : null}
     </View>
@@ -240,6 +195,10 @@ export default function NoticesScreen() {
           <View style={{ paddingTop: 40 }}>
             <ActivityIndicator color={c.primary} />
           </View>
+        ) : app.notices.length === 0 ? (
+          <EmptyState icon="cloud-offline-outline" title="공고를 불러오지 못했어요" body={app.lastCheck?.message ?? '인터넷 연결을 확인해 주세요.'}>
+            <Button label="다시 불러오기" icon="refresh" onPress={app.refresh} />
+          </EmptyState>
         ) : (
           <EmptyState
             icon="file-tray-outline"
@@ -261,12 +220,6 @@ export default function NoticesScreen() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  onboard: { padding: 16, paddingBottom: 40 },
-  steps: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 16, gap: 10 },
-  stepsTitle: { fontSize: 15, fontWeight: '800', marginBottom: 2 },
-  stepRow: { flexDirection: 'row', gap: 10 },
-  stepNo: { fontSize: 14, fontWeight: '800', width: 14 },
-  stepText: { flex: 1, fontSize: 14, lineHeight: 20 },
   list: { padding: 16, paddingTop: 8, paddingBottom: 32 },
   search: {
     flexDirection: 'row',

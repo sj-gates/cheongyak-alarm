@@ -1,9 +1,37 @@
 // Firebase 콘솔 → Firestore Database → 규칙 에 붙여넣는다.
-// 사이트(브라우저)는 자기 기기의 구독 문서(알림 주소 · 찜 · 새 공고 알림 조건)만 만들고·고치고·지울 수 있고, 다른 사람 것은 읽을 수 없다.
-// 문서 id 는 알림 주소(endpoint)의 SHA-256 이라 그 기기만 알 수 있다.
-// 알림을 보내는 GitHub Actions 는 서비스 계정(관리자 권한)으로 읽으므로 규칙과 상관없다.
+// 사이트(브라우저)와 앱은 자기 기기의 구독 문서(알림 주소 · 찜 · 새 공고 알림 조건)만 만들고·고치고·지울 수 있고, 다른 사람 것은 읽을 수 없다.
+// 문서 id 는 알림 주소(웹 endpoint · 앱 FCM 토큰)의 SHA-256 이라 그 기기만 알 수 있다.
+// 알림을 보내는 Firebase 함수·GitHub Actions 는 관리자 권한으로 읽으므로 규칙과 상관없다.
 rules_version = '2';
 service cloud.firestore {
+  // 웹과 앱이 같이 쓰는 칸: 찜 + 새 공고 알림 조건 (조건은 없어도 된다)
+  function commonOk(d) {
+    return d.favorites is list && d.favorites.size() <= 100
+      && d.updatedAt is timestamp
+      && (!('newNotice' in d) || d.newNotice is bool)
+      && (!('kinds' in d) || (d.kinds is list && d.kinds.size() <= 30))
+      && (!('regions' in d) || (d.regions is list && d.regions.size() <= 30))
+      && (!('maxPrice' in d) || (d.maxPrice is int && d.maxPrice >= 0 && d.maxPrice <= 10000000))
+      && (!('client' in d) || (d.client is string && d.client.size() <= 120));
+  }
+  // 웹 푸시 (브라우저·홈 화면 앱)
+  function webOk(d) {
+    return d.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'favorites', 'updatedAt', 'newNotice', 'kinds', 'regions', 'maxPrice', 'area', 'client'])
+      && d.endpoint is string && d.endpoint.matches('^https://.{10,900}$')
+      && d.p256dh is string && d.p256dh.size() < 200
+      && d.auth is string && d.auth.size() < 100
+      && (!('area' in d) || d.area in ['all', 'small', 'mid', 'large']);
+  }
+  // 안드로이드 앱 (FCM 토큰)
+  function appOk(d) {
+    return d.keys().hasOnly(['fcm', 'favorites', 'updatedAt', 'newNotice', 'kinds', 'regions', 'maxPrice', 'minArea', 'maxArea', 'specials', 'dayBefore', 'dayOf', 'client'])
+      && d.fcm is string && d.fcm.size() >= 20 && d.fcm.size() <= 4096
+      && d.dayBefore is bool && d.dayOf is bool
+      && (!('minArea' in d) || (d.minArea is number && d.minArea >= 0 && d.minArea <= 1000))
+      && (!('maxArea' in d) || (d.maxArea is number && d.maxArea >= 0 && d.maxArea <= 1000))
+      && (!('specials' in d) || (d.specials is list && d.specials.size() <= 10));
+  }
+
   match /databases/{database}/documents {
     match /subscribers/{id} {
       // 자기 문서만 확인할 수 있다 (id 를 아는 건 그 기기뿐). 알림이 끊겼는지(dead) 보고 스스로 다시 잇는 데 쓴다
@@ -11,20 +39,8 @@ service cloud.firestore {
       allow list: if false;
       allow delete: if id.matches('^[0-9a-f]{64}$');
       allow create, update: if id.matches('^[0-9a-f]{64}$')
-        && request.resource.data.keys().hasOnly(['endpoint', 'p256dh', 'auth', 'favorites', 'updatedAt', 'newNotice', 'kinds', 'regions', 'maxPrice', 'area', 'client'])
-        && request.resource.data.endpoint is string
-        && request.resource.data.endpoint.matches('^https://.{10,900}$')
-        && request.resource.data.p256dh is string && request.resource.data.p256dh.size() < 200
-        && request.resource.data.auth is string && request.resource.data.auth.size() < 100
-        && request.resource.data.favorites is list && request.resource.data.favorites.size() <= 100
-        && request.resource.data.updatedAt is timestamp
-        // 새 공고 알림 조건 (없어도 된다)
-        && (!('newNotice' in request.resource.data) || request.resource.data.newNotice is bool)
-        && (!('kinds' in request.resource.data) || (request.resource.data.kinds is list && request.resource.data.kinds.size() <= 30))
-        && (!('regions' in request.resource.data) || (request.resource.data.regions is list && request.resource.data.regions.size() <= 30))
-        && (!('maxPrice' in request.resource.data) || (request.resource.data.maxPrice is int && request.resource.data.maxPrice >= 0 && request.resource.data.maxPrice <= 10000000))
-        && (!('area' in request.resource.data) || request.resource.data.area in ['all', 'small', 'mid', 'large'])
-        && (!('client' in request.resource.data) || (request.resource.data.client is string && request.resource.data.client.size() <= 120));
+        && commonOk(request.resource.data)
+        && (webOk(request.resource.data) || appOk(request.resource.data));
     }
     // 휴대폰에서 알림 켜기가 실패한 단계·오류만 남긴다 (만들기만, 읽기·고치기 불가)
     match /clientlog/{id} {

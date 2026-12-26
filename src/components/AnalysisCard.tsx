@@ -2,10 +2,11 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { PlacesCard } from '@/components/PlacesCard';
 import { Badge, Card, type IconName } from '@/components/ui';
-import { WEB_BASE } from '@/lib/applyhome';
+import { WEB_BASE } from '@/lib/config';
 import { typeLabel } from '@/lib/categories';
-import type { AnalysisPoint, Notice, NoticeAnalysis } from '@/lib/types';
+import type { AnalysisPoint, AppNotice, NoticeAnalysis } from '@/lib/types';
 import { CATEGORY_COLOR, tint, useColors } from '@/theme';
 
 const ICONS: Record<AnalysisPoint['icon'], IconName> = {
@@ -40,7 +41,7 @@ export function fetchAnalysis(key: string): Promise<NoticeAnalysis | null> {
 export const ANALYSIS_SOURCE = '분석은 공공데이터·카카오 로컬 자료로 자동으로 만든 참고용이에요. 청약 전에 모집공고문과 현장을 꼭 확인하세요.';
 
 /** 공고 하나의 분석 카드 (찜 분석 탭 · 지역 분석 화면 공용). 머리를 누르면 공고 상세로 */
-export function AnalysisCard({ notice, data }: { notice?: Notice; data: LoadedAnalysis }) {
+export function AnalysisCard({ notice, data }: { notice?: AppNotice; data: LoadedAnalysis }) {
   const c = useColors();
   const name = notice?.name ?? data?.name ?? '';
   const key = notice?.key ?? data?.key;
@@ -102,6 +103,12 @@ export function AnalysisCard({ notice, data }: { notice?: Notice; data: LoadedAn
               {s.note ? <Text style={[styles.note, { color: c.faint }]}>{s.note}</Text> : null}
             </View>
           ))}
+          {notice?.geo ? (
+            <View style={[styles.section, { borderTopColor: c.border }]}>
+              <Text style={[styles.sectionTitle, { color: c.sub }]}>내 장소까지</Text>
+              <PlacesCard notice={notice} commute />
+            </View>
+          ) : null}
         </>
       )}
     </Card>

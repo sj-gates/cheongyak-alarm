@@ -10,13 +10,14 @@ import { useColors } from '@/theme';
 
 configureNotificationHandler();
 
-/** 알림을 누르면 해당 공고 상세로 이동 */
+/** 알림을 누르면 해당 공고 상세(여러 건이면 찜 탭)로 이동 */
 function useNotificationNavigation() {
   useEffect(() => {
     if (!isNative) return;
     const open = (response: Notifications.NotificationResponse | null) => {
-      const key = response?.notification.request.content.data?.noticeKey;
-      if (typeof key === 'string' && key) router.push(`/notice/${key}`);
+      const data = response?.notification.request.content.data;
+      if (typeof data?.noticeKey === 'string' && data.noticeKey) router.push(`/notice/${data.noticeKey}`);
+      else if (data?.screen === 'favorites') router.navigate('/favorites');
     };
     Notifications.getLastNotificationResponseAsync().then((r) => {
       if (r) {

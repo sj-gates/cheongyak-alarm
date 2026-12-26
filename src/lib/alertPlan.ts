@@ -4,6 +4,9 @@ import type { Notice, ScheduleEvent, Settings } from './types';
 export const SCHEDULE_PREFIX = 'sched-';
 // iOS는 앱당 예약 알림이 64개까지라 여유를 두고 자른다
 export const MAX_SCHEDULED = 60;
+/** 찜 알림 시각. 서버(push/route/index.js)가 보내는 시각과 같다 */
+export const DAY_BEFORE_HOUR = 22;
+export const DAY_OF_HOUR = 10;
 
 export interface PlannedAlert {
   id: string;
@@ -35,7 +38,7 @@ export function planFavoriteAlerts(favorites: Notice[], s: Settings, now = Date.
         plans.push({
           ...base,
           id: `${SCHEDULE_PREFIX}${n.key}-${ev.id}-before`,
-          at: atHour(addDays(ev.start, -1), s.dayBeforeHour),
+          at: atHour(addDays(ev.start, -1), DAY_BEFORE_HOUR),
           title: `내일 ${what}`,
         });
       }
@@ -43,14 +46,14 @@ export function planFavoriteAlerts(favorites: Notice[], s: Settings, now = Date.
         plans.push({
           ...base,
           id: `${SCHEDULE_PREFIX}${n.key}-${ev.id}-day`,
-          at: atHour(ev.start, s.dayOfHour),
+          at: atHour(ev.start, DAY_OF_HOUR),
           title: `오늘 ${what}`,
         });
         if (ev.end) {
           plans.push({
             ...base,
             id: `${SCHEDULE_PREFIX}${n.key}-${ev.id}-end`,
-            at: atHour(ev.end, s.dayOfHour),
+            at: atHour(ev.end, DAY_OF_HOUR),
             title: `오늘 ${ev.label} 접수 마감`,
           });
         }

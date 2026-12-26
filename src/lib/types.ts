@@ -65,6 +65,9 @@ export interface Notice {
   events: ScheduleEvent[];
 }
 
+/** 앱에서 쓰는 공고 (공고 + 웹 빌드가 붙인 값) */
+export type AppNotice = Notice & NoticeExtra;
+
 export type SpecialKind =
   | '신혼부부'
   | '생애최초'
@@ -76,9 +79,25 @@ export type SpecialKind =
   | '고령자';
 
 /** 주택형별 정보 */
-/** (웹 빌드가 붙이는 값) 단지 전체 세대수: 주택인허가 총세대수 */
+/** 웹 빌드가 붙이는 값 */
 export interface NoticeExtra {
-  complexUnits?: number;
+  complexUnits?: number; // 단지 전체 세대수: 주택인허가 총세대수
+  firstSeen?: number; // 처음 올라온 시각 (첫 배포 때 이미 있던 공고는 0)
+  geo?: { lat: number; lng: number; approx?: boolean }; // 공고 위치 (approx: 동네 기준)
+}
+
+/** 사이트의 data/app.json: 앱이 읽는 공고 목록 */
+export interface AppNoticesFile {
+  v: 1;
+  updatedAt: number;
+  notices: (Notice & NoticeExtra)[];
+}
+
+/** 사이트의 data/detail/<공고>.json: 앱 상세의 주택형 · 경쟁률 · 당첨 가점 */
+export interface NoticeDetail {
+  models: HouseModel[];
+  competition: CompetitionRow[];
+  scores: ScoreRow[];
 }
 
 export interface HouseModel {
@@ -117,12 +136,8 @@ export interface Settings {
   maxArea: number | null;
   specialKinds: SpecialKind[];
   newNoticeAlert: boolean;
-  checkIntervalHours: number;
   dayBeforeAlert: boolean;
-  dayBeforeHour: number;
   dayOfAlert: boolean;
-  dayOfHour: number;
-  lookbackDays: number;
 }
 
 export interface AlertLogEntry {
@@ -138,8 +153,6 @@ export interface CheckResult {
   at: number;
   message: string;
   total?: number;
-  newCount?: number;
-  notified?: number;
 }
 
 /** 주변 아파트 매매 한 건 (국토교통부 실거래가) */

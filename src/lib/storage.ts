@@ -1,30 +1,16 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
 
 import { KINDS } from './categories';
-import type {
-  AlertLogEntry,
-  Category,
-  CheckResult,
-  HouseModel,
-  Kind,
-  Notice,
-  Settings,
-} from './types';
+import type { AlertLogEntry, AppNotice, Category, CheckResult, Kind, Notice, Settings } from './types';
 
 const K = {
   settings: 'settings.v1',
   favorites: 'favorites.v1',
   seen: 'seen.v1',
-  notices: 'notices.v2', // v2: 세부 종류(kind) 추가
+  notices: 'notices.v3', // v3: 사이트의 data/app.json (firstSeen · geo 추가)
   log: 'alertLog.v1',
   lastCheck: 'lastCheck.v1',
-  demo: 'demo.v1',
-  interval12: 'migrated.interval12', // 확인 주기 기본값 3시간 → 12시간
-  model: (key: string) => `model.v1.${key}`,
 };
-const SERVICE_KEY = 'serviceKey';
 
 export const DEFAULT_SETTINGS: Settings = {
   kinds: ['APT_PRIVATE', 'APT_PUBLIC', 'APT_NEWLYWED', 'APT_PRESALE', 'REMNDR', 'RESUPPLY'],
@@ -34,12 +20,8 @@ export const DEFAULT_SETTINGS: Settings = {
   maxArea: null,
   specialKinds: [],
   newNoticeAlert: true,
-  checkIntervalHours: 12,
   dayBeforeAlert: true,
-  dayBeforeHour: 20,
   dayOfAlert: true,
-  dayOfHour: 8,
-  lookbackDays: 60,
 };
 
 async function readJson<T>(key: string, fallback: T): Promise<T> {
@@ -55,35 +37,6 @@ async function writeJson(key: string, value: unknown) {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }
 
-// ── 인증키 ───────────────────────────────────────────────────
-// 앱에서 입력한 키(휴대폰 보안 저장소)가 우선이고, 없으면 빌드 때 넣은 기본 키를 쓴다.
-// 기본 키는 .env.local(로컬) 또는 EAS 환경변수(클라우드 빌드)의 EXPO_PUBLIC_SERVICE_KEY.
-const BUILTIN_KEY = process.env.EXPO_PUBLIC_SERVICE_KEY?.trim() || null;
-
-async function getSavedKey(): Promise<string | null> {
-  if (Platform.OS === 'web') return AsyncStorage.getItem(SERVICE_KEY);
-  return SecureStore.getItemAsync(SERVICE_KEY);
-}
-
-export async function getServiceKey(): Promise<string | null> {
-  return (await getSavedKey()) || BUILTIN_KEY;
-}
-
-export async function getKeySource(): Promise<'saved' | 'builtin' | null> {
-  if (await getSavedKey()) return 'saved';
-  return BUILTIN_KEY ? 'builtin' : null;
-}
-
-export async function setServiceKey(key: string | null) {
-  if (Platform.OS === 'web') {
-    if (key) await AsyncStorage.setItem(SERVICE_KEY, key);
-    else await AsyncStorage.removeItem(SERVICE_KEY);
-    return;
-  }
-  if (key) await SecureStore.setItemAsync(SERVICE_KEY, key);
-  else await SecureStore.deleteItemAsync(SERVICE_KEY);
-}
-
 // ── 설정 ─────────────────────────────────────────────────────
 export async function loadSettings(): Promise<Settings> {
   const saved = await readJson<Partial<Settings> & { categories?: Category[] }>(K.settings, {});
@@ -97,14 +50,6 @@ export async function loadSettings(): Promise<Settings> {
     settings.kinds = KINDS.filter((k) => cats.has(k.category)).map((k): Kind => k.id);
     await writeJson(K.settings, settings);
   }
-  // 확인 주기 기본값을 3시간에서 12시간으로 바꿨다. 예전 기본값 그대로인 설정은 한 번만 12시간으로 옮긴다.
-  if (!(await AsyncStorage.getItem(K.interval12))) {
-    if (saved.checkIntervalHours === 3) {
-      settings.checkIntervalHours = 12;
-      await writeJson(K.settings, settings);
-    }
-    await AsyncStorage.setItem(K.interval12, '1');
-  }
   return settings;
 }
 
@@ -113,7 +58,7 @@ export async function saveSettings(settings: Settings) {
 }
 
 // ── 찜: 공고 전체를 저장해 두어 오프라인에서도 일정 알림을 다시 잡을 수 있게 ──
-export async function loadFavorites(): Promise<Record<string, Notice>> {
+export async function loadFavorites(): Promise<Record<string, AppNotice>> {
   return readJson(K.favorites, {});
 }
 
@@ -145,8 +90,9 @@ export async function saveSeen(state: SeenState) {
 
 // ── 마지막으로 받아온 공고 목록 ─────────────────────────────────
 export interface NoticeCache {
-  fetchedAt: number;
-  notices: Notice[];
+  fetchedAt: number; // 앱이 받은 시각
+  updatedAt: number; // 사이트가 청약홈에서 받은 시각
+  notices: AppNotice[];
 }
 
 export async function loadNoticeCache(): Promise<NoticeCache | null> {
@@ -155,15 +101,6 @@ export async function loadNoticeCache(): Promise<NoticeCache | null> {
 
 export async function saveNoticeCache(cache: NoticeCache) {
   await writeJson(K.notices, cache);
-}
-
-// ── 주택형별 정보 캐시 (공고가 나온 뒤엔 잘 바뀌지 않는다) ──────────
-export async function loadModelCache(key: string): Promise<HouseModel[] | null> {
-  return readJson<HouseModel[] | null>(K.model(key), null);
-}
-
-export async function saveModelCache(key: string, models: HouseModel[]) {
-  await writeJson(K.model(key), models);
 }
 
 // ── 알림내역 ─────────────────────────────────────────────────
@@ -191,13 +128,4 @@ export async function loadLastCheck(): Promise<CheckResult | null> {
 
 export async function saveLastCheck(result: CheckResult) {
   await writeJson(K.lastCheck, result);
-}
-
-// ── 예시 데이터 모드 ─────────────────────────────────────────
-export async function loadDemo(): Promise<boolean> {
-  return readJson(K.demo, false);
-}
-
-export async function saveDemo(on: boolean) {
-  await writeJson(K.demo, on);
 }

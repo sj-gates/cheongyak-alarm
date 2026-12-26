@@ -1,16 +1,18 @@
 /**
- * 웹 푸시 알림 보내기 (한 곳에서만 정의하고 두 곳이 같이 쓴다)
+ * 알림 보내기: 웹(웹 푸시)과 안드로이드 앱(FCM) (한 곳에서만 정의하고 두 곳이 같이 쓴다)
  *   - Firebase 예약 함수(index.js): 매일 한국 시간 오전 10시(morning) · 밤 10시(evening) 정각
  *   - GitHub Actions(push/send.ts): 손으로 돌리는 시험 알림 · 미리 보기(dry-run)
  *
  *   찜한 공고   오전 10시: 오늘 청약 접수 시작 · 오늘 접수 마감 / 밤 10시: 내일 청약 접수 시작
  *   새 공고     지난 발송 뒤 새로 올라온 공고 가운데 구독자가 정한 조건(종류·지역·최대 분양가·면적)에 맞는 것
  *
+ * 구독 문서는 두 종류다. 웹: endpoint·p256dh·auth, 앱: fcm(기기 토큰). 나머지(찜·조건)는 같이 쓴다.
+ *
  * 구독(기기별 알림 주소 + 찜한 공고 key + 새 공고 알림 조건)은 Firestore 의 subscribers,
  * 공고는 배포된 사이트의 data/notices.json, 주택형(분양가·면적)은 data/state.json 에서 읽는다.
  * 보낸 기록은 Firestore 의 meta/push (newSince: 새 공고를 어디까지 알렸는지, lastMorning·lastEvening: 찜 알림 보낸 날).
  *
- * firebase-admin·web-push 는 부르는 쪽이 넘겨준다 (두 곳의 설치 위치가 달라서).
+ * firebase-admin(Firestore·Messaging)·web-push 는 부르는 쪽이 넘겨준다 (두 곳의 설치 위치가 달라서).
  */
 
 const RECEIPT_KINDS = new Set(['special', 'rank1', 'rank2', 'general', 'receipt']);
@@ -51,15 +53,24 @@ const inArea = (area, a) => (area === 'small' ? a <= 60 : area === 'mid' ? a > 6
 /**
  * 새 공고가 구독자 조건에 맞는지. 종류·지역은 비어 있으면 모두.
  * 최대 분양가·면적은 주택형 가운데 하나라도 맞으면 된다 (주택형 정보가 없거나 가격이 비어 있으면 따지지 않는다).
+ * 면적은 웹이 area(구간), 앱이 minArea·maxArea(전용 ㎡). specials(특별공급)는 앱에만 있고 APT 공고에만 따진다
+ * (앱 화면의 조건 src/lib/filters.ts matchesModels 와 같게).
  */
 export function matches(n, c, models) {
   if (c.kinds?.length && !c.kinds.includes(n.kind)) return false;
   if (c.regions?.length && !c.regions.includes(n.region)) return false;
   const priceLimit = c.maxPrice && c.maxPrice > 0 ? c.maxPrice : 0;
   const areaLimit = c.area && c.area !== 'all' ? c.area : undefined;
-  if (!models?.length || (!priceLimit && !areaLimit)) return true;
+  const { minArea = 0, maxArea = 0 } = c;
+  const specials = n.category === 'APT' && c.specials?.length ? c.specials : null;
+  if (!models?.length) return true;
+  if (specials && !models.some((m) => specials.some((k) => (m.special?.[k] ?? 0) > 0))) return false;
+  if (!priceLimit && !areaLimit && !minArea && !maxArea) return true;
   return models.some(
-    (m) => (!priceLimit || m.price === undefined || m.price <= priceLimit) && (!areaLimit || m.exclusiveArea === undefined || inArea(areaLimit, m.exclusiveArea))
+    (m) =>
+      (!priceLimit || m.price === undefined || m.price <= priceLimit) &&
+      (m.exclusiveArea === undefined ||
+        ((!areaLimit || inArea(areaLimit, m.exclusiveArea)) && (!minArea || m.exclusiveArea >= minArea) && (!maxArea || m.exclusiveArea <= maxArea)))
   );
 }
 
@@ -67,7 +78,7 @@ function newNoticePayload(list, siteUrl, today, mode) {
   if (list.length === 1) {
     const n = list[0];
     const receipt = n.receiptStart ? ` · 접수 ${shortDate(n.receiptStart)}${n.receiptEnd && n.receiptEnd !== n.receiptStart ? ` ~ ${shortDate(n.receiptEnd)}` : ''}` : '';
-    return { title: `새 청약 공고 · ${n.region}`, body: `${n.name}\n${n.typeName ?? ''}${receipt}`.trim(), url: `${siteUrl}/n/${n.key}.html`, tag: `new-${n.key}` };
+    return { title: `새 청약 공고 · ${n.region}`, body: `${n.name}\n${n.typeName ?? ''}${receipt}`.trim(), url: `${siteUrl}/n/${n.key}.html`, tag: `new-${n.key}`, noticeKey: n.key };
   }
   const shown = list.slice(0, 5).map((n) => `${n.name} · ${n.region}`);
   return {
@@ -75,6 +86,21 @@ function newNoticePayload(list, siteUrl, today, mode) {
     body: shown.join('\n') + (list.length > 5 ? `\n외 ${list.length - 5}건` : ''),
     url: `${siteUrl}/`,
     tag: `new-${today}-${mode}`,
+  };
+}
+
+/** 앱에 보낼 FCM 메시지. 휴대폰이 바로 띄우고, 누르면 data 를 보고 그 화면을 연다 (src/app/_layout.tsx) */
+export function fcmMessage(token, p) {
+  return {
+    token,
+    notification: { title: p.title, body: p.body },
+    data: p.noticeKey ? { noticeKey: p.noticeKey } : p.screen ? { screen: p.screen } : {},
+    android: {
+      priority: 'high',
+      ttl: 6 * 3600 * 1000,
+      // 채널은 앱이 만든다 (src/lib/notifications.ts)
+      notification: { channelId: p.schedule ? 'schedule' : 'new-notice', tag: p.tag },
+    },
   };
 }
 
@@ -90,6 +116,7 @@ export async function vapidPublicKeyFrom(siteUrl) {
  * @param {object} o
  * @param {import('firebase-admin/firestore').Firestore} o.db
  * @param {typeof import('web-push')} o.webpush  setVapidDetails 를 마친 것
+ * @param {import('firebase-admin/messaging').Messaging} o.messaging  앱(FCM) 알림
  * @param {string} o.siteUrl
  * @param {'morning'|'evening'|'test'} o.mode
  * @param {boolean} [o.force]  찜 알림을 오늘 이미 보냈어도 또 보낸다 (손으로 돌릴 때)
@@ -97,7 +124,7 @@ export async function vapidPublicKeyFrom(siteUrl) {
  * @param {Date} [o.now]
  * @param {(s: string) => void} [o.log]
  */
-export async function runNotify({ db, webpush, siteUrl, mode, force = false, dryRun = false, now = new Date(), log = console.log }) {
+export async function runNotify({ db, webpush, messaging, siteUrl, mode, force = false, dryRun = false, now = new Date(), log = console.log }) {
   const today = kstDate(now);
   const tomorrow = kstDate(now, 1);
   const testMode = mode === 'test';
@@ -129,7 +156,7 @@ export async function runNotify({ db, webpush, siteUrl, mode, force = false, dry
   let dead = 0;
   for (const doc of snap.docs) {
     const data = doc.data();
-    const { endpoint, p256dh, auth, favorites = [], updatedAt } = data;
+    const { endpoint, p256dh, auth, fcm, favorites = [], updatedAt } = data;
     const payloads = [];
     // 끊긴 주소: 기기가 사이트를 열거나 백그라운드 확인 때 다시 이을 때까지 건너뛴다. 60일 넘게 안 돌아오면 지운다
     if (data.dead) {
@@ -149,9 +176,12 @@ export async function runNotify({ db, webpush, siteUrl, mode, force = false, dry
         body: `찜한 공고 ${favorites.length}개${data.newNotice ? ' · 조건에 맞는 새 공고 알림 켜짐' : ''} · 알림이 이렇게 와요.`,
         url: `${siteUrl}/#/fav`,
         tag: 'server-test',
+        screen: 'favorites',
       });
     } else {
-      const messages = favMode ? messagesFor(favorites, notices, favMode, today, tomorrow) : [];
+      // 앱은 전날(밤)·당일(오전) 알림을 따로 끌 수 있다
+      const wants = favMode === 'evening' ? data.dayBefore !== false : data.dayOf !== false;
+      const messages = favMode && wants ? messagesFor(favorites, notices, favMode, today, tomorrow) : [];
       const day = favMode === 'morning' ? '오늘' : '내일';
       if (messages.length === 1) {
         payloads.push({
@@ -159,6 +189,8 @@ export async function runNotify({ db, webpush, siteUrl, mode, force = false, dry
           body: `${messages[0].notice.name} · ${messages[0].notice.region}`,
           url: `${siteUrl}/n/${messages[0].notice.key}.html`,
           tag: `${messages[0].notice.key}-${today}-${favMode}`,
+          noticeKey: messages[0].notice.key,
+          schedule: true,
         });
       } else if (messages.length > 1) {
         payloads.push({
@@ -166,6 +198,8 @@ export async function runNotify({ db, webpush, siteUrl, mode, force = false, dry
           body: messages.map((m) => `${m.notice.name} · ${m.title.replace(/^(오늘|내일) /, '')}`).join('\n'),
           url: `${siteUrl}/#/fav`,
           tag: `many-${today}-${favMode}`,
+          screen: 'favorites',
+          schedule: true,
         });
       }
       // 조건에 맞는 새 공고 (예전 구독은 조건이 없으면 받지 않는다)
@@ -184,13 +218,15 @@ export async function runNotify({ db, webpush, siteUrl, mode, force = false, dry
         continue;
       }
       try {
-        await webpush.sendNotification({ endpoint, keys: { p256dh, auth } }, JSON.stringify(payload), { TTL: 6 * 3600 });
+        if (fcm) await messaging.send(fcmMessage(fcm, payload));
+        else await webpush.sendNotification({ endpoint, keys: { p256dh, auth } }, JSON.stringify(payload), { TTL: 6 * 3600 });
         sent++;
       } catch (e) {
-        const status = e?.statusCode;
+        // 앱을 지웠거나 토큰이 바뀌었으면 FCM 이 '등록 안 됨'이라고 알려 준다 (웹의 410 과 같은 뜻)
+        const status = e?.code === 'messaging/registration-token-not-registered' ? 410 : e?.statusCode;
         // 브라우저가 주소를 없애면 404/410 → 지우지 않고 '끊김' 표시 (기기의 서비스 워커가 보고 새 주소로 다시 저장한다)
         if (status === 404 || status === 410) {
-          const reason = String(e?.body ?? '').replace(/\s+/g, ' ').slice(0, 160);
+          const reason = String(e?.body ?? e?.code ?? '').replace(/\s+/g, ' ').slice(0, 160);
           log(
             `끊김 ${doc.id.slice(0, 8)}… (${status}, 마지막 저장 ${updatedAt ? new Date(updatedAt.toMillis()).toISOString().slice(0, 16) : '?'}, ${data.client ?? '브라우저 정보 없음'}) ${reason}`
           );

@@ -12,6 +12,7 @@ import path from 'node:path';
 
 import { cert, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
 import webpush from 'web-push';
 
 /** web/assets/config.js 의 공개 키를 그대로 쓴다 (둘이 어긋나면 알림이 안 가므로) */
@@ -37,7 +38,7 @@ async function main() {
   initializeApp({ credential: cert(JSON.parse(serviceAccount)) });
   // notify.js 는 ESM 이라 동적으로 불러온다
   const { runNotify } = await import('./route/notify.js');
-  await runNotify({ db: getFirestore(), webpush, siteUrl, mode, force: true, dryRun: process.env.DRY_RUN === 'true' });
+  await runNotify({ db: getFirestore(), webpush, messaging: getMessaging(), siteUrl, mode, force: true, dryRun: process.env.DRY_RUN === 'true' });
 }
 
 main().catch((e) => {

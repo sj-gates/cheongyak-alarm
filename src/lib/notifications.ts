@@ -6,6 +6,7 @@ import type { Notice, Settings } from './types';
 
 export const isNative = Platform.OS !== 'web';
 
+// 서버 알림(push/route/notify.js fcmMessage)도 이 채널 이름을 쓴다
 const CHANNEL_NEW = 'new-notice';
 const CHANNEL_SCHEDULE = 'schedule';
 

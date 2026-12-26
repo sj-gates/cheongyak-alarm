@@ -1,7 +1,7 @@
 /**
  * Firebase Functions
  *   route: 내 장소 → 공고 길찾기 중계 (아래)
- *   notifyMorning · notifyEvening: 웹 푸시 알림, 매일 한국 시간 오전 10시 · 밤 10시 정각 (notify.js)
+ *   notifyMorning · notifyEvening: 웹 · 앱 푸시 알림, 매일 한국 시간 오전 10시 · 밤 10시 정각 (notify.js)
  *
  * 내 장소 → 공고 길찾기 중계.
  * 키를 브라우저에 두지 않으려고 여기서 대신 부른다.
@@ -14,6 +14,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
 import webpush from 'web-push';
 
 import { runNotify, vapidPublicKeyFrom } from './notify.js';
@@ -121,7 +122,7 @@ const notifyAt = (schedule, mode) =>
     async () => {
       webpush.setVapidDetails(SITE_URL, await vapidPublicKeyFrom(SITE_URL), VAPID_PRIVATE_KEY.value().trim());
       // 같은 날 두 번 돌아도(재시도) 찜 알림은 한 번만 간다 (meta/push 의 보낸 기록)
-      await runNotify({ db: getFirestore(), webpush, siteUrl: SITE_URL, mode });
+      await runNotify({ db: getFirestore(), webpush, messaging: getMessaging(), siteUrl: SITE_URL, mode });
     }
   );
 

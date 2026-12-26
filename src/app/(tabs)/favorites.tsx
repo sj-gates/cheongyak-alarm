@@ -47,7 +47,7 @@ export default function FavoritesScreen() {
       {isNative ? (
         <>
           <SectionTitle
-            title={`예약된 알림 ${alerts.length}개`}
+            title={`앞으로 올 알림 ${alerts.length}개`}
             right={
               alerts.length > 3 ? (
                 <Text style={{ color: c.primary, fontSize: 13, fontWeight: '700' }} onPress={() => setShowAllAlerts((v) => !v)}>
@@ -59,7 +59,7 @@ export default function FavoritesScreen() {
           <Card style={{ paddingVertical: 6 }}>
             {alerts.length === 0 ? (
               <Text style={{ color: c.sub, paddingVertical: 10 }}>
-                예약된 알림이 없어요. 설정에서 전날/당일 알림이 켜져 있는지 확인해 주세요.
+                앞으로 올 알림이 없어요. 설정에서 전날/당일 알림이 켜져 있는지 확인해 주세요.
               </Text>
             ) : (
               (showAllAlerts ? alerts : alerts.slice(0, 3)).map((a, i) => (

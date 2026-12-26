@@ -16,29 +16,28 @@ import {
 } from 'react-native';
 
 import { Banner, Button, Card, Chip, SectionTitle, ToggleRow } from '@/components/ui';
-import { errorMessage, testConnection } from '@/lib/api';
-import { getBackgroundInfo, type BackgroundInfo } from '@/lib/background';
+import { PlacesSettings } from '@/components/PlacesSettings';
+import { DAY_BEFORE_HOUR, DAY_OF_HOUR } from '@/lib/alertPlan';
 import { KIND_GROUPS, kindMeta } from '@/lib/categories';
+import { CONTACT_URL, PRIVACY_URL } from '@/lib/config';
 import { dateTimeLabel, timeAgo } from '@/lib/dates';
 import { formatManwon } from '@/lib/format';
 import {
-  ensurePermission,
   getPermissionState,
   isNative,
   notifyNow,
   scheduleTestAlert,
   type PermissionState,
 } from '@/lib/notifications';
+import type { PushState } from '@/lib/push';
 import { REGION_NAMES } from '@/lib/regions';
-import { appendAlertLog, clearAlertLog, getKeySource, getServiceKey, loadAlertLog } from '@/lib/storage';
+import { errorMessage } from '@/lib/site';
+import { appendAlertLog, clearAlertLog, loadAlertLog } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import type { AlertLogEntry, Kind, SpecialKind } from '@/lib/types';
 import { useColors } from '@/theme';
 
 const SPECIAL_KINDS: SpecialKind[] = ['신혼부부', '생애최초', '신생아', '청년', '다자녀', '노부모'];
-const INTERVALS = [1, 3, 6, 12];
-const BEFORE_HOURS = [18, 19, 20, 21, 22];
-const DAY_HOURS = [7, 8, 9, 10, 12];
 
 function notify(title: string, message: string) {
   if (Platform.OS === 'web') window.alert(`${title}\n\n${message}`);
@@ -85,26 +84,54 @@ function NumberField({
   );
 }
 
+function LinkRow({ label, url }: { label: string; url: string }) {
+  const c = useColors();
+  return (
+    <Text style={[styles.link, { color: c.primary }]} accessibilityRole="link" onPress={() => Linking.openURL(url).catch(() => {})}>
+      {label}
+    </Text>
+  );
+}
+
+/** 서버가 알림을 보낼 수 있는 상태인지 */
+function PushStatus({ push, onRetry }: { push: PushState | null; onRetry: () => void }) {
+  const c = useColors();
+  if (!push) return null;
+  const color = push.active ? c.success : push.error ? c.accent : c.faint;
+  return (
+    <View>
+      <View style={styles.keyStatus}>
+        <Ionicons name={push.active ? 'checkmark-circle' : 'alert-circle'} size={18} color={color} />
+        <Text style={[styles.keyStatusText, { color: c.text, flex: 1 }]}>
+          {push.active ? `서버 알림 연결됨${push.at ? ` · ${timeAgo(push.at)} 확인` : ''}` : push.error ? '서버 알림에 연결하지 못했어요' : '알림을 모두 꺼 두었어요'}
+        </Text>
+        {push.error ? (
+          <Text style={{ color: c.primary, fontWeight: '700' }} onPress={onRetry}>
+            다시 연결
+          </Text>
+        ) : null}
+      </View>
+      {push.error ? (
+        <Text style={[styles.hint, { color: c.faint, marginTop: 4 }]}>
+          {push.error}
+          {'\n'}그동안은 휴대폰이 직접 알려 드려요. 새 공고 알림은 조금 늦을 수 있어요.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 export default function SettingsScreen() {
   const c = useColors();
   const app = useApp();
   const s = app.settings;
 
-  const [keyInput, setKeyInput] = useState('');
-  const [keyVisible, setKeyVisible] = useState(false);
-  const [keyTail, setKeyTail] = useState<string | null>(null);
-  const [keySource, setKeySource] = useState<'saved' | 'builtin' | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [permission, setPermission] = useState<PermissionState>('unsupported');
-  const [bg, setBg] = useState<BackgroundInfo | null>(null);
   const [log, setLog] = useState<AlertLogEntry[]>([]);
 
   const refreshStatus = useCallback(async () => {
-    const key = await getServiceKey();
-    setKeyTail(key ? key.slice(-4) : null);
-    setKeySource(await getKeySource());
     setPermission(await getPermissionState().catch(() => 'unsupported' as const));
-    setBg(await getBackgroundInfo().catch(() => null));
     setLog(await loadAlertLog());
   }, []);
 
@@ -126,44 +153,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const saveKey = () =>
-    run('save', async () => {
-      const key = keyInput.trim();
-      if (!key) return notify('인증키', '인증키를 붙여넣어 주세요.');
-      try {
-        const total = await testConnection(key);
-        await app.saveKey(key);
-        setKeyInput('');
-        notify('저장했어요', `연결 확인 완료 — APT 분양정보 전체 ${total.toLocaleString('ko-KR')}건`);
-      } catch (e) {
-        notify('연결에 실패했어요', `${errorMessage(e)}\n\n인증키를 다시 확인해 주세요. 저장하지 않았어요.`);
-      }
-    });
-
-  const checkKey = () =>
-    run('check', async () => {
-      const key = await getServiceKey();
-      if (!key) return notify('인증키', '인증키가 없어요.');
-      const total = await testConnection(key);
-      notify('정상', `APT 분양정보 전체 ${total.toLocaleString('ko-KR')}건 조회 가능`);
-    });
-
-  const deleteKey = () => {
-    const go = () => run('delete', () => app.saveKey(null));
-    if (Platform.OS === 'web') go();
-    else
-      Alert.alert(
-        '인증키 삭제',
-        keySource === 'saved' && keyTail
-          ? '직접 입력한 인증키를 지울까요? 앱 기본 키가 있으면 그 키로 돌아가요.'
-          : '인증키를 지울까요?',
-        [
-        { text: '취소', style: 'cancel' },
-        { text: '삭제', style: 'destructive', onPress: go },
-        ]
-      );
-  };
-
   const clearLog = () => {
     const go = async () => {
       await clearAlertLog();
@@ -178,7 +167,7 @@ export default function SettingsScreen() {
   };
 
   const needPermission = async () => {
-    const ok = await ensurePermission();
+    const ok = await app.connectAlerts();
     if (!ok) {
       Alert.alert('알림이 꺼져 있어요', '휴대폰 설정에서 청약알림의 알림을 허용해 주세요.', [
         { text: '닫기', style: 'cancel' },
@@ -210,7 +199,6 @@ export default function SettingsScreen() {
     run('refresh', async () => {
       const r = await app.refresh();
       if (r) notify(r.ok ? '확인 완료' : '확인 실패', `${r.message}${r.total !== undefined ? `\n받아온 공고 ${r.total}건` : ''}`);
-      else if (!app.hasKey) notify('인증키 필요', '인증키를 먼저 저장해 주세요.');
     });
 
   return (
@@ -220,59 +208,8 @@ export default function SettingsScreen() {
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled">
         {!isNative ? (
-          <Banner icon="phone-portrait-outline" color={c.accent} text="미리보기 화면이에요. 알림·백그라운드 확인은 휴대폰 앱에서 동작해요." />
+          <Banner icon="phone-portrait-outline" color={c.accent} text="미리보기 화면이에요. 알림은 휴대폰 앱에서 동작해요." />
         ) : null}
-
-        <SectionTitle title="공공데이터포털 인증키" />
-        <Card>
-          <View style={styles.keyStatus}>
-            <Ionicons
-              name={keyTail ? 'checkmark-circle' : 'alert-circle'}
-              size={18}
-              color={keyTail ? c.success : c.accent}
-            />
-            <Text style={[styles.keyStatusText, { color: c.text }]}>
-              {keySource === 'saved'
-                ? `직접 입력한 키 사용 중 (••••${keyTail})`
-                : keySource === 'builtin'
-                  ? `앱 기본 키 사용 중 (••••${keyTail})`
-                  : '아직 없어요'}
-            </Text>
-          </View>
-          <View style={[styles.keyField, { borderColor: c.border, backgroundColor: c.cardAlt }]}>
-            <TextInput
-              value={keyInput}
-              onChangeText={setKeyInput}
-              placeholder={keyTail ? '다른 인증키로 바꾸기' : '인증키 붙여넣기'}
-              placeholderTextColor={c.faint}
-              secureTextEntry={!keyVisible}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={[styles.keyInput, { color: c.text }]}
-            />
-            <Pressable onPress={() => setKeyVisible((v) => !v)} hitSlop={10}>
-              <Ionicons name={keyVisible ? 'eye-off-outline' : 'eye-outline'} size={20} color={c.faint} />
-            </Pressable>
-          </View>
-          <View style={styles.row}>
-            <Button label="확인 후 저장" onPress={saveKey} loading={busy === 'save'} style={{ flex: 1 }} />
-            {keyTail ? (
-              <Button label="연결 확인" variant="secondary" onPress={checkKey} loading={busy === 'check'} style={{ flex: 1 }} />
-            ) : null}
-            {keySource === 'saved' ? <Button label="삭제" variant="ghost" onPress={deleteKey} /> : null}
-          </View>
-          <Text style={[styles.hint, { color: c.faint }]}>
-            data.go.kr 마이페이지의 일반 인증키(Encoding·Decoding 둘 다 됨). 여기서 입력한 키는 이 휴대폰의 보안 저장소에만 저장되고, 앱 기본 키보다 먼저 쓰여요.
-          </Text>
-          {!keyTail ? (
-            <ToggleRow
-              label="예시 데이터로 둘러보기"
-              hint="인증키가 반영되기 전 화면을 미리 볼 수 있어요"
-              value={app.demo}
-              onChange={app.setDemo}
-            />
-          ) : null}
-        </Card>
 
         <SectionTitle title="받아볼 공고 종류" />
         <Card style={{ gap: 14 }}>
@@ -367,7 +304,7 @@ export default function SettingsScreen() {
             ))}
           </View>
           <Text style={[styles.hint, { color: c.faint }]}>
-            비워 두면 공급유형·지역만 봐요. 조건을 넣으면 주택형별 정보를 한 번 더 조회해서 하나라도 맞는 공고만 알려요.
+            비워 두면 공급유형·지역만 봐요. 조건을 넣으면 주택형 가운데 하나라도 맞는 공고만 알려요.
           </Text>
         </Card>
 
@@ -375,25 +312,12 @@ export default function SettingsScreen() {
         <Card>
           <ToggleRow
             label="새 모집공고 알림"
-            hint="처음 보는 공고가 조건에 맞으면 알려요. 같은 공고는 두 번 알리지 않아요."
+            hint="새로 올라온 공고가 위 조건에 맞으면 알려요"
             value={s.newNoticeAlert}
             onChange={(v) => app.updateSettings({ newNoticeAlert: v })}
           />
-          <Text style={[styles.label, { color: c.text, marginTop: 6 }]}>확인 주기</Text>
-          <View style={styles.wrap}>
-            {INTERVALS.map((h) => (
-              <Chip
-                key={h}
-                label={`${h}시간`}
-                selected={s.checkIntervalHours === h}
-                onPress={() => app.updateSettings({ checkIntervalHours: h })}
-              />
-            ))}
-          </View>
-          <Text style={[styles.hint, { color: c.faint }]}>
-            휴대폰이 배터리·네트워크 상황을 보고 이 주기 이후에 실행해요. 재부팅 후에도 자동으로 다시 등록돼요.
-            {bg ? `\n백그라운드 확인: ${bg.registered ? '등록됨' : '꺼짐'}${bg.available ? '' : ' (이 기기에서 제한됨)'}` : ''}
-            {app.lastCheck ? `\n마지막 확인: ${timeAgo(app.lastCheck.at)} · ${app.lastCheck.message}` : ''}
+          <Text style={[styles.hint, { color: c.faint, marginTop: 4 }]}>
+            매일 오전 {DAY_OF_HOUR}시와 밤 {DAY_BEFORE_HOUR - 12}시에 모아서 알려 드려요.
           </Text>
         </Card>
 
@@ -401,33 +325,22 @@ export default function SettingsScreen() {
         <Card>
           <ToggleRow
             label="전날 알림"
-            hint="예: 내일 1순위 접수 시작"
+            hint={`밤 ${DAY_BEFORE_HOUR - 12}시 · 예: 내일 1순위 접수`}
             value={s.dayBeforeAlert}
             onChange={(v) => app.updateSettings({ dayBeforeAlert: v })}
           />
-          {s.dayBeforeAlert ? (
-            <View style={[styles.wrap, { marginBottom: 8 }]}>
-              {BEFORE_HOURS.map((h) => (
-                <Chip key={h} label={`${h}시`} selected={s.dayBeforeHour === h} onPress={() => app.updateSettings({ dayBeforeHour: h })} />
-              ))}
-            </View>
-          ) : null}
           <ToggleRow
             label="당일 알림"
-            hint="예: 오늘 1순위 접수 · 오늘 특별공급 접수 마감"
+            hint={`오전 ${DAY_OF_HOUR}시 · 예: 오늘 1순위 접수, 오늘 특별공급 접수 마감`}
             value={s.dayOfAlert}
             onChange={(v) => app.updateSettings({ dayOfAlert: v })}
           />
-          {s.dayOfAlert ? (
-            <View style={styles.wrap}>
-              {DAY_HOURS.map((h) => (
-                <Chip key={h} label={`${h}시`} selected={s.dayOfHour === h} onPress={() => app.updateSettings({ dayOfHour: h })} />
-              ))}
-            </View>
-          ) : null}
         </Card>
 
-        <SectionTitle title="알림 테스트" />
+        <SectionTitle title="내 장소" />
+        <PlacesSettings />
+
+        <SectionTitle title="알림 상태" />
         <Card style={{ gap: 8 }}>
           {isNative ? (
             <View style={styles.keyStatus}>
@@ -446,12 +359,13 @@ export default function SettingsScreen() {
               ) : null}
             </View>
           ) : null}
+          {Platform.OS === 'android' && permission === 'granted' ? <PushStatus push={app.push} onRetry={app.connectAlerts} /> : null}
           <Button label="🔔 알림 테스트" onPress={testNow} loading={busy === 'test'} />
           <Button label="⏰ 예약 알림 테스트 (10초 후)" variant="secondary" onPress={testScheduled} loading={busy === 'sched'} />
           <Button label="지금 새 공고 확인" variant="ghost" icon="refresh" onPress={checkNow} loading={busy === 'refresh'} />
           {Platform.OS === 'android' ? (
             <Text style={[styles.hint, { color: c.faint }]}>
-              삼성 등 일부 휴대폰은 배터리 절약 때문에 백그라운드 확인을 멈출 수 있어요. 설정 → 애플리케이션 → 청약알림 → 배터리 → ‘제한 없음’으로 바꾸면 안정적이에요.
+              알림이 늦거나 안 오면 휴대폰 설정 → 애플리케이션 → 청약알림 → 배터리를 ‘제한 없음’으로 바꿔 보세요.
             </Text>
           ) : null}
         </Card>
@@ -490,10 +404,22 @@ export default function SettingsScreen() {
           )}
         </Card>
 
-        <Text style={[styles.footer, { color: c.faint }]}>
-          청약알림 {Constants.expoConfig?.version ?? ''}
-          {'\n'}자료: 한국부동산원 청약홈 분양정보 · 경쟁률 조회 서비스 (공공데이터포털)
-        </Text>
+        <SectionTitle title="앱 정보" />
+        <Card style={{ gap: 10 }}>
+          <Text style={[styles.about, { color: c.text }]}>
+            청약알림은 개인이 만든 앱이에요. 정부·공공기관의 공식 앱이 아니고, 한국부동산원·청약홈·국토교통부와 제휴하거나 이들을 대표하지 않아요.
+          </Text>
+          <Text style={[styles.about, { color: c.sub }]}>
+            공고·일정·경쟁률·실거래가는 아래 공개 자료를 옮겨 보여 드리는 참고용이에요. 청약 신청과 최종 확인은 꼭 청약홈의 모집공고문으로 하세요.
+          </Text>
+          <LinkRow label="청약홈 (한국부동산원)" url="https://www.applyhome.co.kr" />
+          <LinkRow label="공공데이터포털" url="https://www.data.go.kr" />
+          <LinkRow label="국토교통부 실거래가 공개시스템" url="https://rt.molit.go.kr" />
+          <LinkRow label="개인정보처리방침" url={PRIVACY_URL} />
+          <LinkRow label="문의하기" url={CONTACT_URL} />
+        </Card>
+
+        <Text style={[styles.footer, { color: c.faint }]}>청약알림 {Constants.expoConfig?.version ?? ''}</Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -503,18 +429,6 @@ const styles = StyleSheet.create({
   container: { padding: 16, paddingTop: 0, paddingBottom: 40 },
   keyStatus: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   keyStatusText: { fontSize: 14, fontWeight: '700' },
-  keyField: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    height: 46,
-    marginTop: 12,
-    marginBottom: 10,
-    gap: 8,
-  },
-  keyInput: { flex: 1, fontSize: 14, paddingVertical: 0 },
   row: { flexDirection: 'row', gap: 8 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   hint: { fontSize: 12, lineHeight: 18, marginTop: 10 },
@@ -535,6 +449,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   numInput: { flex: 1, fontSize: 15, paddingVertical: 0 },
+  about: { fontSize: 13, lineHeight: 20 },
+  link: { fontSize: 14, fontWeight: '700', paddingVertical: 2 },
   footer: { fontSize: 11, textAlign: 'center', marginTop: 28, lineHeight: 17 },
   logRow: { paddingVertical: 11 },
   logTime: { fontSize: 11, fontWeight: '700' },

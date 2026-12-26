@@ -32,7 +32,7 @@ import { LOAN_RULES_AS_OF, estimateLoan, loanArea, loanNote } from '../src/lib/l
 import { NEARBY_CATEGORIES, baseModel, pickNearby, rateMeta, rateText, tradeDate, tradeMeta } from '../src/lib/nearby';
 import { cleanModelLabel, parseRate } from '../src/lib/normalize';
 import { REGION_NAMES } from '../src/lib/regions';
-import type { Category, CompetitionRow, HouseModel, NearbyInfo, NearbyRate, NearbyTrades, Notice, NoticeExtra, ScoreRow } from '../src/lib/types';
+import type { AppNoticesFile, Category, CompetitionRow, HouseModel, NearbyInfo, NearbyRate, NearbyTrades, Notice, NoticeDetail, NoticeExtra, ScoreRow } from '../src/lib/types';
 import { buildAnalysis } from './analysis';
 import { osmDong, type GeoPoint } from './geo';
 import { KakaoAuthError, createKakao, type LocationInfo } from './kakao';
@@ -737,6 +737,19 @@ async function main() {
   // 다음 빌드에서 청약홈이 실패하면 쓸 온전한 공고 (사이트 화면은 안 읽는다)
   fs.writeFileSync(path.join(DATA_DIR, 'notices-full.json'), JSON.stringify(notices));
   fs.writeFileSync(path.join(DATA_DIR, 'state.json'), JSON.stringify(state));
+  // 휴대폰 앱(src/lib/site.ts)이 읽는 자료. 설치된 앱이 오래 쓰므로 모양을 바꾸면 v 를 올리고 예전 칸은 남겨 둔다
+  const appFile: AppNoticesFile = { v: 1, updatedAt: now, notices: webNotices.map((n) => ({ ...n, geo: geoOf(n.key) })) };
+  fs.writeFileSync(path.join(DATA_DIR, 'app.json'), JSON.stringify(appFile));
+  const detailDir = path.join(DATA_DIR, 'detail');
+  fs.mkdirSync(detailDir, { recursive: true });
+  for (const n of notices) {
+    const detail: NoticeDetail = {
+      models: state.models[n.key] ?? [],
+      competition: state.competition[n.key]?.rows ?? [],
+      scores: state.scores[n.key]?.rows ?? [],
+    };
+    fs.writeFileSync(path.join(detailDir, `${n.key}.json`), JSON.stringify(detail));
+  }
 
   fs.mkdirSync(NEARBY_DIR, { recursive: true });
   fs.mkdirSync(ANALYSIS_DIR, { recursive: true });

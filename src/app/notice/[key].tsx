@@ -2,7 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -15,29 +15,33 @@ import {
 } from 'react-native';
 
 import { MapPreview } from '@/components/MapPreview';
+import { PlacesCard } from '@/components/PlacesCard';
 import { Timeline } from '@/components/Timeline';
 import { Badge, Button, Card, EmptyState, InfoRow, SectionTitle } from '@/components/ui';
-import { errorMessage, fetchCompetition, fetchNoticeByKey, fetchScores } from '@/lib/api';
-import { APPLY_HOURS, WEB_BASE, activeReceipt, applyUrl, mapLinks } from '@/lib/applyhome';
+import { DAY_BEFORE_HOUR, DAY_OF_HOUR } from '@/lib/alertPlan';
+import { APPLY_HOURS, activeReceipt, applyUrl, mapLinks } from '@/lib/applyhome';
 import { typeLabel } from '@/lib/categories';
-import { getModelsCached } from '@/lib/check';
+import { WEB_BASE } from '@/lib/config';
 import { estimateLoan, loanArea, loanNote } from '@/lib/loan';
 import { NEARBY_CATEGORIES, rateMeta, rateText, tradeDate, tradeMeta } from '@/lib/nearby';
 import { parseRate } from '@/lib/normalize';
 import { shortDate, todayStr } from '@/lib/dates';
 import { STATUS_LABEL, noticeStatus } from '@/lib/filters';
 import { formatArea, formatManwon, formatManwonShort, formatPhone, formatUnits, formatYearMonth, unitsLine } from '@/lib/format';
-import { isDemoKey, sampleCompetition, sampleModels, sampleNotices, sampleScores } from '@/lib/sample';
-import { getServiceKey } from '@/lib/storage';
+import { errorMessage, fetchDetail } from '@/lib/site';
 import { useApp } from '@/lib/store';
-import type { CompetitionRow, HouseModel, NearbyInfo, NearbyRate, NearbyTrades, Notice, ScoreRow } from '@/lib/types';
+import type { CompetitionRow, HouseModel, NearbyInfo, NearbyRate, NearbyTrades, Notice, NoticeDetail, ScoreRow } from '@/lib/types';
 import { CATEGORY_COLOR, STATUS_COLOR, useColors } from '@/theme';
 
 type Loadable<T> =
-  | { state: 'idle' }
   | { state: 'loading' }
   | { state: 'done'; data: T }
   | { state: 'error'; message: string };
+
+/** 한 번에 받은 상세 자료에서 표 하나만 꺼낸다 */
+function part<K extends keyof NoticeDetail>(d: Loadable<NoticeDetail>, key: K): Loadable<NoticeDetail[K]> {
+  return d.state === 'done' ? { state: 'done', data: d.data[key] } : d;
+}
 
 function openUrl(url: string) {
   const full = /^https?:\/\//.test(url) ? url : `http://${url}`;
@@ -51,76 +55,39 @@ export default function NoticeDetailScreen() {
   const c = useColors();
   const today = todayStr();
 
-  const demoNotice = useMemo(
-    () => (isDemoKey(key) ? sampleNotices().find((n) => n.key === key) : undefined),
-    [key]
-  );
-  const known = app.findNotice(key) ?? demoNotice;
-  const [fetched, setFetched] = useState<Loadable<Notice | null>>({ state: 'idle' });
+  const notice = app.findNotice(key);
+  const { refresh } = app;
+  // 알림을 눌러 들어왔는데 받아 둔 목록에 없으면 목록을 새로 받아 본다
   const requested = useRef(false);
-  const notice = known ?? (fetched.state === 'done' ? fetched.data : null);
-
-  const [models, setModels] = useState<Loadable<HouseModel[]>>({ state: 'idle' });
-  const [competition, setCompetition] = useState<Loadable<CompetitionRow[]>>({ state: 'idle' });
-  const [scores, setScores] = useState<Loadable<ScoreRow[]>>({ state: 'idle' });
-
-  // 알림을 눌러 들어왔는데 목록에 없으면 공고 하나만 따로 조회
+  const [searched, setSearched] = useState(false);
   useEffect(() => {
-    if (known || requested.current) return;
+    if (notice || !app.ready || requested.current) return;
     requested.current = true;
-    (async () => {
-      try {
-        const serviceKey = await getServiceKey();
-        const n = serviceKey ? await fetchNoticeByKey(serviceKey, key) : null;
-        setFetched({ state: 'done', data: n });
-      } catch (e) {
-        setFetched({ state: 'error', message: errorMessage(e) });
-      }
-    })();
-  }, [key, known]);
+    refresh().finally(() => setSearched(true));
+  }, [notice, app.ready, refresh]);
+
+  const [detail, setDetail] = useState<Loadable<NoticeDetail>>({ state: 'loading' });
+  const models = part(detail, 'models');
 
   const receiptStarted = !!notice?.receiptStart && notice.receiptStart <= today;
   const winnerAnnounced = !!notice?.winnerDate && notice.winnerDate <= today;
 
+  const noticeKey = notice?.key;
   useEffect(() => {
-    if (!notice) return;
+    if (!noticeKey) return;
     let alive = true;
-    const demo = isDemoKey(notice.key);
-    const load = async <T,>(
-      set: (v: Loadable<T>) => void,
-      sample: () => T,
-      real: (serviceKey: string) => Promise<T>
-    ) => {
-      try {
-        let data: T;
-        if (demo) data = sample();
-        else {
-          const serviceKey = await getServiceKey();
-          if (!serviceKey) throw new Error('인증키가 없어요');
-          data = await real(serviceKey);
-        }
-        if (alive) set({ state: 'done', data });
-      } catch (e) {
-        if (alive) set({ state: 'error', message: errorMessage(e) });
-      }
-    };
-
-    load(setModels, () => sampleModels(notice), (k) => getModelsCached(k, notice));
-    if (receiptStarted) {
-      load(setCompetition, () => sampleCompetition(notice), (k) => fetchCompetition(k, notice));
-    }
-    if (winnerAnnounced && notice.category === 'APT') {
-      load(setScores, () => sampleScores(notice), (k) => fetchScores(k, notice));
-    }
+    fetchDetail(noticeKey).then(
+      (data) => alive && setDetail({ state: 'done', data }),
+      (e) => alive && setDetail({ state: 'error', message: errorMessage(e) })
+    );
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notice?.key, receiptStarted, winnerAnnounced]);
+  }, [noticeKey]);
 
   // 주변 실거래가·청약 경쟁률: 웹 빌드가 사이트에 올려 둔 data/nearby/<공고>.json (없으면 칸을 안 보여 준다)
   const [nearby, setNearby] = useState<NearbyInfo | null>(null);
-  const nearbyKey = notice && NEARBY_CATEGORIES.has(notice.category) && !isDemoKey(notice.key) ? notice.key : null;
+  const nearbyKey = notice && NEARBY_CATEGORIES.has(notice.category) ? notice.key : null;
   useEffect(() => {
     if (!nearbyKey) return;
     let alive = true;
@@ -145,14 +112,15 @@ export default function NoticeDetailScreen() {
   if (!notice) {
     return (
       <View style={[styles.center, { backgroundColor: c.bg }]}>
-        {fetched.state === 'loading' || fetched.state === 'idle' ? (
+        {!searched || app.refreshing ? (
           <ActivityIndicator color={c.primary} />
         ) : (
           <EmptyState
             icon="alert-circle-outline"
             title="공고를 찾을 수 없어요"
-            body={fetched.state === 'error' ? fetched.message : '목록을 새로고침한 뒤 다시 열어 주세요.'}
-          />
+            body={app.lastCheck?.ok === false ? app.lastCheck.message : '접수가 끝나 목록에서 빠진 공고일 수 있어요.'}>
+            <Button label="웹에서 보기" variant="secondary" icon="globe-outline" onPress={() => openUrl(`${WEB_BASE}/n/${encodeURIComponent(key)}.html`)} />
+          </EmptyState>
         )}
       </View>
     );
@@ -191,7 +159,7 @@ export default function NoticeDetailScreen() {
             {notice.address}
           </Text>
           {(() => {
-            const line = unitsLine(notice.totalUnits, models.state === 'done' ? models.data : []);
+            const line = unitsLine(notice.totalUnits, models.state === 'done' ? models.data : [], notice.complexUnits);
             return line ? <Text style={[styles.units, { color: c.text }]}>{line}</Text> : null;
           })()}
           {notice.tags.length > 0 ? (
@@ -233,7 +201,13 @@ export default function NoticeDetailScreen() {
         />
         {favorite ? (
           <Text style={[styles.note, { color: c.faint }]}>
-            청약 접수 전날 {app.settings.dayBeforeHour}시, 당일 {app.settings.dayOfHour}시에 알려 드려요.
+            {[
+              app.settings.dayBeforeAlert ? `전날 밤 ${DAY_BEFORE_HOUR - 12}시` : '',
+              app.settings.dayOfAlert ? `당일 오전 ${DAY_OF_HOUR}시` : '',
+            ]
+              .filter(Boolean)
+              .join(', ')
+              .replace(/(.+)/, '청약 접수 $1에 알려 드려요.') || '설정에서 접수일 알림이 꺼져 있어요.'}
           </Text>
         ) : null}
 
@@ -245,6 +219,15 @@ export default function NoticeDetailScreen() {
             <Text style={{ color: c.sub }}>일정 정보가 없어요.</Text>
           )}
         </Card>
+
+        {notice.geo ? (
+          <>
+            <SectionTitle title="내 장소까지" />
+            <Card style={{ paddingVertical: 2 }}>
+              <PlacesCard notice={notice} />
+            </Card>
+          </>
+        ) : null}
 
         <SectionTitle title="주택형별 공급" />
         <Card style={{ paddingVertical: 6 }}>
@@ -264,7 +247,7 @@ export default function NoticeDetailScreen() {
           <>
             <SectionTitle title="청약 경쟁률" />
             <Card style={{ paddingVertical: 6 }}>
-              <CompetitionList state={competition} />
+              <CompetitionList state={part(detail, 'competition')} />
             </Card>
           </>
         ) : null}
@@ -273,7 +256,7 @@ export default function NoticeDetailScreen() {
           <>
             <SectionTitle title="당첨 가점" />
             <Card style={{ paddingVertical: 6 }}>
-              <ScoreList state={scores} />
+              <ScoreList state={part(detail, 'scores')} />
             </Card>
           </>
         ) : null}
@@ -325,7 +308,7 @@ export default function NoticeDetailScreen() {
           ) : null}
         </View>
         <Text style={[styles.source, { color: c.faint }]}>
-          자료: 한국부동산원 청약홈 (공공데이터포털). 청약 전에 반드시 모집공고문 원문을 확인하세요.
+          자료: 한국부동산원 청약홈 (공공데이터포털). 정부 공식 앱이 아니에요.{'\n'}청약 전에 반드시 모집공고문 원문을 확인하세요.
         </Text>
       </ScrollView>
     </>
@@ -342,7 +325,7 @@ function StateView<T>({
   children: (data: T[]) => ReactNode;
 }) {
   const c = useColors();
-  if (state.state === 'idle' || state.state === 'loading') {
+  if (state.state === 'loading') {
     return <ActivityIndicator color={c.primary} style={{ paddingVertical: 18 }} />;
   }
   if (state.state === 'error') {
@@ -493,10 +476,6 @@ function RateList({ rates }: { rates: NearbyRate[] }) {
 
 function CompetitionList({ state }: { state: Loadable<CompetitionRow[]> }) {
   const c = useColors();
-  const hint =
-    state.state === 'error'
-      ? '경쟁률은 "청약접수 경쟁률 및 특별공급 신청현황 조회 서비스" 활용신청이 따로 필요해요.'
-      : null;
   return (
     <>
       <StateView state={state} empty="아직 경쟁률이 공개되지 않았어요.">
@@ -527,7 +506,6 @@ function CompetitionList({ state }: { state: Loadable<CompetitionRow[]> }) {
           세대수 / 접수건수 · 경쟁률(:1) · 미달은 접수가 모자란 세대수
         </Text>
       ) : null}
-      {hint ? <Text style={[styles.tableHint, { color: c.faint }]}>{hint}</Text> : null}
     </>
   );
 }

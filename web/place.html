@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>장소 찾기</title>
+</head>
+<body>
+<script type="module">
+  // 앱(src/components/PlaceFinder.tsx)이 보이지 않게 열어 주소·건물 이름의 좌표를 묻는 페이지.
+  // 카카오 주소 검색은 등록된 도메인에서만 되기 때문이다. 찾을 주소는 앱이 window.findPlace 로 넘긴다 (주소창에 안 남게).
+  import { findPlace } from './assets/common.js';
+
+  const post = (m) => window.ReactNativeWebView?.postMessage(JSON.stringify(m));
+  window.findPlace = (q) =>
+    findPlace(String(q)).then(
+      (hit) => post({ hit }),
+      (e) => post({ error: e instanceof Error ? e.message : String(e) })
+    );
+  post({ ready: true });
+</script>
+</body>
+</html>
