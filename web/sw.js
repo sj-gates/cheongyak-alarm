@@ -61,7 +61,7 @@ self.addEventListener('push', (event) => {
       self.registration.showNotification(data.title || '청약알림', {
         body: data.body || '',
         icon: 'icons/icon-192.png',
-        badge: 'icons/icon-192.png',
+        badge: 'icons/badge-96.png',
         tag: data.tag,
         data: { url: data.url || './' },
       }),
@@ -188,7 +188,7 @@ async function catchUp(fields, since) {
   await self.registration.showNotification(fresh.length ? `알림이 끊긴 사이 새 공고 ${fresh.length}건` : '곧 접수하는 찜한 공고가 있어요', {
     body: lines.join('\n') + (total > lines.length ? `\n외 ${total - lines.length}건` : ''),
     icon: 'icons/icon-192.png',
-    badge: 'icons/icon-192.png',
+    badge: 'icons/badge-96.png',
     tag: 'catch-up',
     data: { url: soon.length && !fresh.length ? './#/fav' : './' },
   });

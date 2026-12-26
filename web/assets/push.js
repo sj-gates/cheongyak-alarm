@@ -444,6 +444,7 @@ export async function testNotification() {
   await reg.showNotification('🔔 알림 테스트', {
     body: '이 기기에서 청약알림 알림을 받을 수 있어요.',
     icon: new URL('../icons/icon-192.png', import.meta.url).href,
+    badge: new URL('../icons/badge-96.png', import.meta.url).href,
   });
 }
 
