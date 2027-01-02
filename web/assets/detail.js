@@ -17,6 +17,8 @@ import {
   adHtml,
   fillAds,
   loadAnalytics,
+  rangeLabel,
+  sharePage,
   shortDate,
   todayStr,
   toggleFavorite,
@@ -116,6 +118,20 @@ for (const b of [favTop, favMain]) {
   });
 }
 paintFavorite();
+
+// 공유: 단지 이름 · 접수일 · 시세 비교 한 줄
+{
+  const gap = document.querySelector('.gap-main')?.textContent;
+  const text = [
+    `[${notice.region}] ${notice.name}`,
+    notice.receiptStart && status !== 'closed' ? `청약 접수 ${rangeLabel(notice.receiptStart, notice.receiptEnd)}` : '',
+    gap ?? '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  for (const id of ['share-top', 'share-main']) document.getElementById(id)?.addEventListener('click', () => sharePage(`${notice.name} 청약`, text));
+}
+
 registerServiceWorker();
 syncDaily(); // 알림 주소가 사라졌으면 다시 저장 (알림을 눌러 상세로 바로 들어오는 경우가 많다)
 

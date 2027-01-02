@@ -277,6 +277,7 @@ export const icon = {
   flag: () => `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M5 21V4M5 4.5h11l-2 4 2 4H5" /></svg>`,
   calendar: () => `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2" /><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4" /></svg>`,
   news: () => `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3.5" y="5" width="14" height="14.5" rx="1.5" /><path d="M17.5 9h3v9a1.5 1.5 0 0 1-3 0M7 9h7M7 12.5h7M7 16h4" /></svg>`,
+  share: () => `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 15V4M8 7.5L12 3.5l4 4M6 11.5H5.5a1 1 0 0 0-1 1V19a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H18" /></svg>`,
   inbox: () =>
     `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4 13.5l2.3-7.2A1.5 1.5 0 0 1 7.7 5.3h8.6a1.5 1.5 0 0 1 1.4 1l2.3 7.2V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z" /><path d="M4 13.5h4.5l1.2 2h4.6l1.2-2H20" /></svg>`,
 };
@@ -518,4 +519,34 @@ export function noticeCard(n, { favorite, isNew, href }) {
       ${receipt ? `<span class="dday${urgent ? ' urgent' : ''}">${ongoing ? '진행중' : dDayLabel(receipt.start, today)}</span>` : ''}
     </div>
   </a>`;
+}
+
+// ── 공유 ──────────────────────────────────────────────────────
+function toast(text) {
+  document.querySelector('.toast')?.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.setAttribute('role', 'status');
+  el.textContent = text;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
+/** 휴대폰은 공유 창(카톡·문자 등), 공유 창이 없는 PC 는 링크 복사. 알림으로 들어온 꼬리표(#·?)는 뗀다 */
+export async function sharePage(title, text) {
+  const url = `${location.origin}${location.pathname}`;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title, text, url });
+      return;
+    } catch (e) {
+      if (e?.name === 'AbortError') return; // 공유 창을 닫음
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`);
+    toast('링크를 복사했어요. 카톡에 붙여넣으세요.');
+  } catch {
+    window.prompt('아래 링크를 복사하세요', url);
+  }
 }

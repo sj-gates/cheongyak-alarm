@@ -61,6 +61,8 @@ npx eas-cli@latest build -p android --profile preview
 ```
 web/index.html          목록 · 찜 · 설정 (앱과 같은 3개 탭)
 web/assets/             style.css, app.js(목록), detail.js(상세), common.js(공용)
+web/r/*.html            지역별·무순위·이번 주·경쟁률 모음 (검색 유입용, scripts/landing.ts)
+scripts/archive.ts      목록에서 내려간 공고의 경쟁률·가점 보관 (web/data/archive.json, 2년)
 scripts/build-web.ts    공고 받아서 web/data/*.json, web/n/<공고>.html, sitemap·feed 생성
 .github/workflows/web.yml  12시간마다 위 스크립트 실행 → GitHub Pages 배포
 web/map.html            공고 위치 지도 (카카오맵, 키가 없으면 구글 지도)
@@ -68,7 +70,9 @@ web/sw.js · web/assets/push.js   웹 푸시 알림 받기 · 켜기/끄기
 push/send.ts            찜한 공고 알림 보내기 (.github/workflows/push.yml)
 ```
 
-- 공고 상세는 공고마다 미리 만든 정적 페이지(`web/n/…html`)라 검색에 잡힌다. `sitemap.xml`, `feed.xml`(RSS)도 같이 만든다.
+- 공고 상세는 공고마다 미리 만든 정적 페이지(`web/n/…html`)라 검색에 잡힌다. `sitemap.xml`, `feed.xml`(RSS)도 같이 만든다. 모집공고 60일이 지나 목록에서 내려가도 경쟁률이 있으면 페이지를 2년 동안 남긴다.
+- 상세 제목 아래 **주변 실거래가보다 약 ○ 낮아요/높아요** 는 분석 탭과 같은 계산(비교 단지 ㎡당 중간값)이다. 지은 지 10년 안팎 단지가 3곳 미만이거나 토지임대부·지분적립형이면 숨긴다 (`src/lib/nearby.ts` priceGap).
+- 공유 버튼은 휴대폰의 공유 창(카톡·문자)을 열고, 공유 창이 없는 PC 에서는 링크를 복사한다.
 - 찜·설정(받아볼 종류, 관심 지역)은 방문자 브라우저에만 저장된다.
 
 **로컬에서 보기**

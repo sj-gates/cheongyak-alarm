@@ -43,6 +43,7 @@ yarn-error.*
 # web: GitHub Actions 가 만드는 파일 (scripts/build-web.ts)
 web/data/
 web/n/
+web/r/
 web/sitemap.xml
 web/feed.xml
 web/robots.txt

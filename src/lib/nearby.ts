@@ -4,8 +4,8 @@
  * 실거래 자료는 웹 빌드(scripts/rtms.ts)가 받아서 사이트의 data/nearby/<공고>.json 으로 올리고, 앱은 그 파일을 읽는다.
  */
 import { dotDate } from './dates';
-import { formatArea } from './format';
-import type { HouseModel, NearbyRate, NearbyTrade } from './types';
+import { formatArea, formatManwon, formatManwonShort } from './format';
+import type { HouseModel, NearbyRate, NearbyTrade, NearbyTrades, Notice } from './types';
 
 /** 이 공고들만 비교한다 (오피스텔·도시형·임대는 아파트 매매와 비교하기 어렵다) */
 export const NEARBY_CATEGORIES = new Set(['APT', 'REMNDR', 'RESUPPLY']);
@@ -86,4 +86,43 @@ export function rateMeta(r: NearbyRate): string {
   return [r.area, `${y}.${m} 공고`, `일반 ${r.units.toLocaleString('ko-KR')}세대`, r.top ? `최고 ${r.top.type} ${r.top.rate.toFixed(1)}:1` : '']
     .filter(Boolean)
     .join(' · ');
+}
+
+export interface PriceGap {
+  /** low: 분양가가 주변보다 낮음, high: 높음, same: 3% 안쪽 */
+  tone: 'low' | 'high' | 'same';
+  /** 만원 (반올림한 값, 늘 양수) */
+  amount: number;
+  /** "주변 실거래가보다 약 1억 2,000만원 낮아요" */
+  text: string;
+  /** "84A 최고 분양가 6억 · 비슷한 넓이 주변 5곳 실거래 중간값 기준" */
+  basis: string;
+}
+
+/** 땅값이 빠졌거나 지분만 사는 집은 분양가를 시세와 바로 견줄 수 없다 */
+const NOT_COMPARABLE = /토지임대|지분적립|이익공유|나눔형|임대/;
+/** 비교 단지 가운데 지은 지 10년 안팎인 곳이 이만큼은 있어야 한 줄로 내세운다 */
+const MIN_RECENT = 3;
+
+/**
+ * 분양가와 주변 실거래가의 차이 (같은 넓이로 환산).
+ * 계산은 분석 탭의 "분양가 대 시세"와 같다: 비교 단지 ㎡당 가격의 중간값.
+ */
+export function priceGap(n: Notice, trades: NearbyTrades | undefined): PriceGap | null {
+  if (!trades?.price || !trades.area || !NEARBY_CATEGORIES.has(n.category)) return null;
+  if (NOT_COMPARABLE.test([n.name, n.typeName, ...n.tags].join(' '))) return null;
+  const year = new Date(trades.at).getFullYear();
+  if (trades.items.filter((t) => (t.buildYear ?? 0) >= year - 11).length < MIN_RECENT) return null;
+  const v = trades.items.map((t) => t.price / t.area).sort((a, b) => a - b);
+  const mid = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
+  const diff = trades.price - mid * trades.area;
+  const step = Math.abs(diff) >= 10000 ? 1000 : 100;
+  const amount = Math.round(Math.abs(diff) / step) * step;
+  const tone = Math.abs(diff) / (mid * trades.area) < 0.03 || !amount ? 'same' : diff < 0 ? 'low' : 'high';
+  return {
+    tone,
+    amount,
+    text: tone === 'same' ? '주변 실거래가와 비슷해요' : `주변 실거래가보다 약 ${formatManwon(amount)} ${tone === 'low' ? '낮아요' : '높아요'}`,
+    basis: `${trades.model} 최고 분양가 ${formatManwonShort(trades.price)} · 비슷한 넓이 주변 ${trades.items.length}곳 실거래 중간값 기준`,
+  };
 }

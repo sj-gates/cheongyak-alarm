@@ -72,6 +72,7 @@ function render() {
   titleEl.textContent = title;
   document.title = tab === 'list' ? '청약알림 — 서울·경기·부산 청약 일정과 분양가 한눈에' : `${title} | 청약알림`;
   for (const a of document.querySelectorAll('.tabbar a')) a.classList.toggle('on', a.dataset.tab === tab);
+  document.getElementById('area-links').hidden = tab !== 'list';
   updateFavCount();
   if (tab === 'analysis' && param) return renderAnalysisOne(param);
   ({ list: renderList, fav: renderFav, analysis: renderAnalysis, settings: renderSettings })[tab]();

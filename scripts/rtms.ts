@@ -159,14 +159,23 @@ export function createTradeSource(serviceKey: string, lawdCache: Record<string, 
     calls: 0,
     /** 게이트웨이 오류가 나면 이유를 남기고 이후 요청은 모두 건너뛴다 */
     disabled: '' as string,
+    fails: 0,
 
     async guard<T>(fn: () => Promise<T>): Promise<T> {
       if (source.disabled) throw new GatewayError(source.disabled);
       try {
         source.calls++;
-        return await run(fn);
+        // 줄 서 있는 동안 서버가 안 되는 것으로 밝혀졌으면 보내지 않는다
+        const out = await run(() => {
+          if (source.disabled) throw new GatewayError(source.disabled);
+          return fn();
+        });
+        source.fails = 0;
+        return out;
       } catch (e) {
-        if (e instanceof GatewayError && !source.disabled) source.disabled = e.message;
+        if (e instanceof GatewayError) source.disabled ||= e.message;
+        // 한 번에 1분(3번 시도)씩 걸리므로, 연달아 안 되면 이번 빌드에서는 그만둔다
+        else if (++source.fails >= 6) source.disabled ||= '응답 없음';
         throw e;
       }
     },

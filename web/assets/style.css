@@ -369,3 +369,33 @@ button.push-state { cursor: pointer; padding: 7px 14px; }
 /* 기기 알림이 꺼져 있으면 조건 알림이 켜져 있어도 아직 오지 않는다 → 흐리게 */
 .push-state.on.idle { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
 .cond-label { font-size: 13px; font-weight: 700; margin: 14px 0 8px; }
+
+/* ── 시세 비교 한 줄 (상세 제목 아래) ── */
+.gap-card { --g: var(--sub); margin-bottom: 14px; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--g) 9%, var(--card)); border: 1px solid color-mix(in srgb, var(--g) 28%, transparent); }
+.gap-card.low { --g: var(--success); }
+.gap-main { font-size: 16px; font-weight: 800; letter-spacing: -0.3px; }
+.gap-card.low .gap-main { color: color-mix(in srgb, var(--success) 78%, var(--text)); }
+.gap-sub { font-size: 12px; color: var(--sub); margin-top: 3px; }
+.btn-row.two { grid-template-columns: 1fr 1fr; }
+.btn-row.two .btn { padding: 0 8px; }
+.toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); z-index: 50; max-width: calc(100% - 32px); padding: 12px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; color: var(--bg); background: var(--text); text-align: center; }
+
+/* ── 모음 페이지 (r/*.html) ── */
+.area-links { max-width: 600px; margin: 0 auto; padding: 8px 18px 110px; font-size: 13px; color: var(--sub); }
+.container:has(+ .area-links:not([hidden])) { padding-bottom: 12px; }
+.area-links b { display: block; margin-top: 12px; color: var(--sub); }
+.area-links p { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.area-links a { padding: 8px 0; color: var(--primary); font-weight: 600; }
+.area-links a[aria-current] { color: var(--text); }
+.lead { font-size: 14px; color: var(--sub); line-height: 1.6; margin-top: 8px; }
+.lead b { color: var(--text); }
+.nc-gap { font-size: 13px; font-weight: 700; color: var(--sub); margin-top: 6px; }
+.nc-gap.low { color: color-mix(in srgb, var(--success) 78%, var(--text)); }
+.res-row { display: flex; align-items: center; gap: 10px; padding: 11px 0; }
+.res-row + .res-row { border-top: 1px solid var(--border); }
+.res-row > span:first-child { flex: 1; min-width: 0; }
+.res-row b { display: block; font-size: 14px; }
+.res-row small { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
+.res-row > span:last-child { text-align: right; white-space: nowrap; }
+.res-row > span:last-child b { color: var(--primary); }
+.res-row > span:last-child b.short { color: var(--danger); }

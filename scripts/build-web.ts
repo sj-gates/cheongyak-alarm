@@ -9,6 +9,8 @@
  *   web/data/nearby/<공고>.json  주변 실거래가 · 주변 청약 경쟁률 (앱 상세가 읽는다)
  *   web/data/analysis/<공고>.json  찜 분석 탭 (입지 · 가격 · 경쟁 · 자금 · 조건, 웹·앱 공용)
  *   web/n/<공고>.html        공고 상세 (검색에 잡히도록 내용을 미리 채운 정적 페이지)
+ *   web/r/<지역·주제>.html    지역별·무순위·이번 주·경쟁률 모음 (검색 유입용, landing.ts)
+ *   web/data/archive.json    목록에서 내려간 지난 공고 (경쟁률·가점을 찾는 사람이 많아 상세 페이지를 계속 만든다, archive.ts)
  *   web/sitemap.xml, feed.xml, robots.txt
  *
  * 로컬: npx tsx scripts/build-web.ts   (.env.local 의 EXPO_PUBLIC_SERVICE_KEY, KAKAO_REST_KEY 사용)
@@ -26,17 +28,20 @@ import {
 import { addressArea } from '../src/lib/address';
 import { mapLinks } from '../src/lib/applyhome';
 import { CATEGORY_ORDER, KINDS, KIND_GROUPS, typeLabel } from '../src/lib/categories';
-import { addDays, rangeLabel, shortDate, todayStr } from '../src/lib/dates';
+import { addDays, dotDate, rangeLabel, shortDate, todayStr } from '../src/lib/dates';
 import { formatArea, formatManwon, formatManwonShort, formatPhone, formatUnits, formatYearMonth, unitsLine } from '../src/lib/format';
 import { LOAN_RULES_AS_OF, estimateLoan, loanArea, loanNote } from '../src/lib/loan';
-import { NEARBY_CATEGORIES, baseModel, pickNearby, rateMeta, rateText, tradeDate, tradeMeta } from '../src/lib/nearby';
+import { NEARBY_CATEGORIES, baseModel, pickNearby, priceGap, type PriceGap, rateMeta, rateText, tradeDate, tradeMeta } from '../src/lib/nearby';
 import { cleanModelLabel, parseRate } from '../src/lib/normalize';
 import { REGION_NAMES } from '../src/lib/regions';
 import type { AppNoticesFile, Category, CompetitionRow, HouseModel, NearbyInfo, NearbyRate, NearbyTrades, Notice, NoticeDetail, NoticeExtra, ScoreRow } from '../src/lib/types';
 import { buildAnalysis } from './analysis';
+import { type ArchiveFile, backfillArchive, moveToArchive, pruneArchive } from './archive';
 import { osmDong, type GeoPoint } from './geo';
 import { KakaoAuthError, createKakao, type LocationInfo } from './kakao';
 import { HsPmsAuthError, complexUnits } from './hspms';
+import { CATEGORY_COLOR, SITE_NAME, SITE_URL, badge, breadcrumb, esc, headHtml, pageFile, pageUrl } from './html';
+import { LANDING_DIR, landingPages, regionLink } from './landing';
 import { rateCandidates, summarizeRank1 } from './rates';
 import { GatewayError, createTradeSource, recentMonths } from './rtms';
 
@@ -46,6 +51,7 @@ const DATA_DIR = path.join(WEB, 'data');
 const PAGE_DIR = path.join(WEB, 'n');
 const NEARBY_DIR = path.join(DATA_DIR, 'nearby');
 const ANALYSIS_DIR = path.join(DATA_DIR, 'analysis');
+const REGION_DIR = path.join(WEB, LANDING_DIR);
 const LOOKBACK_DAYS = 60;
 const CONCURRENCY = 6;
 // 접수·발표 뒤 며칠 동안은 경쟁률·가점을 다시 받아 본다 (늦게 올라오는 경우가 있다)
@@ -59,9 +65,6 @@ const NEARBY_VERSION = 2;
 const NEARBY_COUNT = 5;
 // 입지(역·학교·학원)는 잘 안 바뀌므로 석 달에 한 번만 다시 찾는다
 const LOCATION_REFRESH_MS = 90 * 86400000;
-
-const SITE_NAME = '청약알림';
-const SITE_URL = (process.env.SITE_URL ?? '').trim().replace(/\/+$/, '');
 
 type Cached<T> = { at: number; rows: T[] };
 interface State {
@@ -108,12 +111,19 @@ async function readPrevious<T>(file: string): Promise<T | null> {
   const local = path.join(DATA_DIR, file);
   if (fs.existsSync(local)) return JSON.parse(fs.readFileSync(local, 'utf8')) as T;
   if (!SITE_URL) return null;
-  try {
-    const res = await fetch(`${SITE_URL}/data/${file}`, { cache: 'no-store' });
-    return res.ok ? ((await res.json()) as T) : null;
-  } catch {
-    return null;
+  // 잠깐의 오류로 지난 자료를 통째로 잃지 않게 세 번까지 (404 는 아직 없는 파일)
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(`${SITE_URL}/data/${file}`, { cache: 'no-store' });
+      if (res.ok) return (await res.json()) as T;
+      if (res.status === 404) return null;
+    } catch {
+      /* 다시 */
+    }
+    await new Promise((r) => setTimeout(r, 2000 * attempt));
   }
+  console.warn(`! 지난 자료를 못 읽음: ${file}`);
+  return null;
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -130,24 +140,6 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 // ── HTML 조각 ────────────────────────────────────────────────
-const CATEGORY_COLOR: Record<Category, string> = {
-  APT: '#2F6BFF',
-  REMNDR: '#E5484D',
-  RESUPPLY: '#E8590C',
-  URBTY: '#8E4EC6',
-  PBLPVT: '#0E9F8E',
-  OPT: '#B7791F',
-};
-
-function esc(s: unknown): string {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-}
-const badge = (label: string, color: string) => `<span class="badge" style="--c:${color}">${esc(label)}</span>`;
-const pageFile = (n: Notice) => `${n.key}.html`;
-const pageUrl = (n: Notice) => (SITE_URL ? `${SITE_URL}/n/${pageFile(n)}` : `n/${pageFile(n)}`);
-const favicon =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232F6BFF'/%3E%3Cpath d='M16 30L32 17l16 13v16a2 2 0 0 1-2 2h-9V37h-10v11h-9a2 2 0 0 1-2-2z' fill='white'/%3E%3C/svg%3E";
-
 function modelsHtml(models: HouseModel[]): string {
   if (models.length === 0) return '<p class="hint" style="margin:10px 0">주택형 정보가 아직 없어요.</p>';
   return models
@@ -312,13 +304,23 @@ function timelineHtml(events: Notice['events']): string {
     .join('')}</div></details>`;
 }
 
+/** 제목 바로 아래 시세 비교 한 줄 */
+function gapHtml(g: PriceGap): string {
+  return `<div class="gap-card ${g.tone}">
+    <p class="gap-main">${esc(g.text)}</p>
+    <p class="gap-sub">${esc(g.basis)}</p>
+    ${g.tone === 'high' ? '<p class="gap-sub">새 아파트는 주변 구축보다 비싼 경우가 많아요.</p>' : ''}
+  </div>`;
+}
+
 function detailPage(
   n: Notice & NoticeExtra,
   models: HouseModel[],
   competition: CompetitionRow[],
   scores: ScoreRow[],
   nearby: NearbyInfo = {},
-  geo?: { lat: number; lng: number; approx?: boolean }
+  geo?: { lat: number; lng: number; approx?: boolean },
+  archived = false
 ): string {
   const prices = models.map((m) => m.price).filter((p): p is number => p !== undefined);
   const priceText = prices.length
@@ -326,13 +328,27 @@ function detailPage(
       ? formatManwon(prices[0])
       : `${formatManwon(Math.min(...prices))} ~ ${formatManwon(Math.max(...prices))}`
     : '';
-  const title = `${n.name} 청약 일정·분양가 | ${SITE_NAME}`;
+  // 결과가 나온 공고는 경쟁률·당첨가점을 찾는 사람이 많다
+  const topics = competition.length ? (scores.length ? '청약 경쟁률·당첨가점·분양가' : '청약 경쟁률·분양가') : '청약 일정·분양가';
+  const shareTitle = `${n.name} ${topics}`;
+  const title = `${shareTitle} | ${SITE_NAME}`;
+  // 지난 공고의 시세는 오래된 값이라 맨 위에 내세우지 않는다
+  const gap = archived ? null : priceGap(n, nearby.trades);
+  const own = n.category === 'APT' ? summarizeRank1(n, competition) : null;
+  const region = regionLink(n.region);
+  const crumbs = breadcrumb([
+    { name: SITE_NAME, url: `${SITE_URL}/` },
+    ...(region ? [{ name: `${n.region} 청약 일정`, url: `${SITE_URL}/${region}` }] : []),
+    { name: n.name, url: pageUrl(n) },
+  ]);
   const description = [
     `${n.region} ${typeLabel(n, ' ')}`,
     n.receiptStart ? `청약 접수 ${rangeLabel(n.receiptStart, n.receiptEnd)}` : '',
     n.winnerDate ? `당첨자 발표 ${shortDate(n.winnerDate)}` : '',
     n.totalUnits ? `${formatUnits(n.totalUnits)}` : '',
     priceText ? `분양가 ${priceText}` : '',
+    gap ? gap.text : '',
+    own ? `1순위 평균 경쟁률 ${rateText(own).text}` : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -354,7 +370,7 @@ function detailPage(
   };
   const info: [string, string, string?][] = [
     ['공급규모', n.totalUnits ? formatUnits(n.totalUnits) : '-'],
-    ['모집공고일', shortDate(n.announceDate)],
+    ['모집공고일', archived && n.announceDate ? dotDate(n.announceDate) : shortDate(n.announceDate)],
     ['입주예정', formatYearMonth(n.moveIn)],
     ...(n.builder ? ([['시공사', n.builder]] as [string, string][]) : []),
     ['시행사', n.developer ?? '-'],
@@ -364,35 +380,12 @@ function detailPage(
   const map = mapLinks(n.address, n.name);
   const loan = NEARBY_CATEGORIES.has(n.category) ? loanHtml(n, models) : '';
 
-  return `<!doctype html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>${esc(title)}</title>
-<meta name="description" content="${esc(description)}">
-${SITE_URL ? `<link rel="canonical" href="${esc(pageUrl(n))}">\n<meta property="og:url" content="${esc(pageUrl(n))}">` : ''}
-<meta property="og:type" content="article">
-<meta property="og:site_name" content="${SITE_NAME}">
-<meta property="og:title" content="${esc(`${n.name} 청약 일정·분양가`)}">
-<meta property="og:description" content="${esc(description)}">
-${SITE_URL ? `<meta property="og:image" content="${esc(SITE_URL)}/og.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">` : ''}
-<meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#f3f5f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0d1016" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="${favicon}">
-<link rel="manifest" href="../manifest.webmanifest">
-<link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="청약알림">
-<link rel="stylesheet" href="../assets/style.css">
-</head>
+  return `${headHtml({ title, shareTitle, description, url: pageUrl(n), extra: crumbs })}
 <body>
 <header class="topbar">
   <a class="icon-btn" href="../" aria-label="공고 목록으로"><i data-icon="back"></i></a>
   <span class="sub-title">공고 상세</span>
+  <button class="icon-btn" id="share-top" aria-label="공유하기"><i data-icon="share"></i></button>
   <button class="icon-btn" id="fav-top" aria-label="찜하기"></button>
 </header>
 <main class="container" style="padding-bottom:40px">
@@ -406,6 +399,8 @@ ${SITE_URL ? `<meta property="og:image" content="${esc(SITE_URL)}/og.png">
     })()}
     ${n.tags.length ? `<div class="badges tags">${n.tags.map((t) => badge(t, 'var(--accent)')).join('')}</div>` : ''}
   </div>
+  ${gap ? gapHtml(gap) : ''}
+  ${archived ? `<div class="banner" style="margin-bottom:14px">${esc(n.announceDate ? `${n.announceDate.slice(0, 4)}년 ${Number(n.announceDate.slice(5, 7))}월에 나온 ` : '')}지난 공고예요. 경쟁률과 당첨가점을 참고하세요.</div>` : ''}
 
   <div class="map-card">
     <iframe class="map" src="../${esc(map.mapPage)}" loading="lazy" title="${esc(n.name)} 위치 지도"></iframe>
@@ -414,7 +409,7 @@ ${SITE_URL ? `<meta property="og:image" content="${esc(SITE_URL)}/og.png">
 
   <div id="apply-slot"></div>
 
-  <div class="btn-row" style="margin-top:0"><button class="btn primary" id="fav-main">찜하기</button></div>
+  <div class="btn-row two" style="margin-top:0"><button class="btn primary" id="fav-main">찜하기</button><button class="btn secondary" id="share-main"><i data-icon="share"></i>카톡·문자로 공유</button></div>
 
   <div id="places-slot"></div>
 
@@ -441,8 +436,9 @@ ${SITE_URL ? `<meta property="og:image" content="${esc(SITE_URL)}/og.png">
 
   <div class="btn-row">
     ${n.url ? `<a class="btn primary" href="${esc(n.url)}" target="_blank" rel="noopener"><i data-icon="doc"></i>청약홈에서 모집공고 보기</a>` : ''}
-    <a class="btn secondary" href="../#/analysis/${encodeURIComponent(n.key)}"><i data-icon="chart"></i>해당지역 분석하기</a>
+    ${archived ? '' : `<a class="btn secondary" href="../#/analysis/${encodeURIComponent(n.key)}"><i data-icon="chart"></i>해당지역 분석하기</a>`}
     ${homepage ? `<a class="btn ghost" href="${esc(homepage)}" target="_blank" rel="noopener nofollow"><i data-icon="globe"></i>분양 홈페이지</a>` : ''}
+    ${region ? `<a class="btn ghost" href="../${region}">${esc(n.region)} 청약 일정·경쟁률 모아 보기</a>` : ''}
     <a class="btn ghost" href="../">다른 청약 공고 보기</a>
   </div>
   <div id="ad-slot"></div>
@@ -456,11 +452,10 @@ ${SITE_URL ? `<meta property="og:image" content="${esc(SITE_URL)}/og.png">
 }
 
 // ── 사이트맵 · 피드 ──────────────────────────────────────────
-function sitemap(pages: string[]): string {
-  const urls = [`${SITE_URL}/`, ...pages.map((f) => `${SITE_URL}/n/${f}`)];
+function sitemap(urls: { path: string; lastmod?: string }[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls.map((u) => `  <url><loc>${esc(u)}</loc></url>`).join('\n')}
+${urls.map((u) => `  <url><loc>${esc(`${SITE_URL}/${u.path}`)}</loc>${u.lastmod ? `<lastmod>${u.lastmod}</lastmod>` : ''}</url>`).join('\n')}
 </urlset>
 `;
 }
@@ -602,13 +597,15 @@ async function main() {
   );
   if (trades.disabled) console.warn(`! 주변 실거래가 건너뜀: ${trades.disabled} (공공데이터포털 활용신청 확인)`);
 
-  // 주변 청약 경쟁률: 최근 1년 APT 분양(민영·국민)에서 가까운 곳부터 두 단지
-  const pool = await fetchNotices(serviceKey, ['APT'], addDays(today, -365))
-    .then((r) => r.notices.filter((p) => p.kind === 'APT_PRIVATE' || p.kind === 'APT_PUBLIC'))
+  // 최근 1년 공고: 주변 청약 경쟁률과 지난 공고 페이지에 쓴다
+  const yearNotices = await fetchNotices(serviceKey, ['APT', 'REMNDR', 'RESUPPLY', 'URBTY'], addDays(today, -365))
+    .then((r) => r.notices)
     .catch((e) => {
-      console.warn(`! 주변 청약 경쟁률 건너뜀: ${errorMessage(e)}`);
+      console.warn(`! 최근 1년 공고 건너뜀: ${errorMessage(e)}`);
       return [] as Notice[];
     });
+  // 주변 청약 경쟁률: APT 분양(민영·국민)에서 가까운 곳부터 두 단지
+  const pool = yearNotices.filter((p) => p.kind === 'APT_PRIVATE' || p.kind === 'APT_PUBLIC');
   const pendingRates = new Map<string, Promise<NearbyRate | null>>();
   const pastRate = (p: Notice): Promise<NearbyRate | null> => {
     const cached = state.pastRates[p.key];
@@ -664,6 +661,7 @@ async function main() {
   // 단지 전체 세대수: 카카오로 지번을 찾아 주택인허가 총세대수 (찾으면 석 달, 못 찾으면 일주일 뒤 다시)
   let complexFound = 0;
   let complexOff = '';
+  let complexFails = 0;
   await mapLimit(notices, CONCURRENCY, async (n) => {
     const cached = state.complex[n.key];
     if (cached && now - cached.at < (cached.units ? LOCATION_REFRESH_MS : NEARBY_REFRESH_MS)) return;
@@ -671,11 +669,16 @@ async function main() {
     try {
       const j = await kakao.jibun(n.address);
       const units = j ? await complexUnits(serviceKey, j) : null;
+      complexFails = 0;
       state.complex[n.key] = { at: now, units };
       if (units) complexFound++;
     } catch (e) {
       if (e instanceof HsPmsAuthError) complexOff = e.message;
-      else if (!(e instanceof KakaoAuthError)) console.warn(`! 단지 세대수 ${n.name}: ${errorMessage(e)}`);
+      else if (!(e instanceof KakaoAuthError)) {
+        console.warn(`! 단지 세대수 ${n.name}: ${errorMessage(e)}`);
+        // 서버가 통째로 안 될 때 공고마다 1분씩 기다리지 않게 (다음 빌드에서 다시)
+        if (++complexFails >= 5) complexOff = '응답 없음';
+      }
     }
   });
   if (complexOff) console.warn(`! 단지 세대수 건너뜀: ${complexOff}`);
@@ -704,8 +707,13 @@ async function main() {
   const poolKeys = new Set(pool.map((p) => p.key));
   if (pool.length) for (const key of Object.keys(state.pastRates)) if (!poolKeys.has(key)) delete state.pastRates[key];
 
-  // 목록에서 빠진 공고의 캐시는 정리 (상세 페이지 파일은 검색 유입을 위해 남긴다)
+  // 목록에서 빠진 공고는 결과와 함께 archive.json 으로 옮기고, 캐시는 정리한다
   const live = new Set(notices.map((n) => n.key));
+  const archive: ArchiveFile = (await readPrevious<ArchiveFile>('archive.json')) ?? { v: 1, items: {}, empty: {} };
+  const moved = moveToArchive(archive, (prevFull ?? []).filter((n) => !live.has(n.key)), state, now);
+  const filled = await backfillArchive(archive, { serviceKey, pool: yearNotices.filter((n) => !live.has(n.key)), today, now });
+  calls += filled.calls;
+  pruneArchive(archive, live, today);
   for (const table of [state.firstSeen, state.models, state.competition, state.scores, state.nearby, state.location, state.geo, state.complex] as Record<string, unknown>[]) {
     for (const key of Object.keys(table)) if (!live.has(key)) delete table[key];
   }
@@ -775,10 +783,37 @@ async function main() {
     fs.writeFileSync(path.join(ANALYSIS_DIR, `${n.key}.json`), JSON.stringify(analysis));
   }
 
+  // 지난 공고 상세 페이지
+  const archived = Object.values(archive.items);
+  for (const a of archived) {
+    fs.writeFileSync(path.join(PAGE_DIR, pageFile(a.n)), detailPage({ ...a.n, complexUnits: a.u }, a.m, a.c, a.s, { trades: a.t }, a.g, true));
+  }
+  fs.writeFileSync(path.join(DATA_DIR, 'archive.json'), JSON.stringify(archive));
+
+  // 지역별 · 주제별 모음
+  fs.mkdirSync(REGION_DIR, { recursive: true });
+  const landing = landingPages({
+    today,
+    live: notices.map((n) => ({
+      n,
+      models: state.models[n.key] ?? [],
+      competition: state.competition[n.key]?.rows ?? [],
+      scores: state.scores[n.key]?.rows ?? [],
+      gap: priceGap(n, state.nearby[n.key]),
+    })),
+    archived: archived.map((a) => ({ n: a.n, models: a.m, competition: a.c, scores: a.s, gap: null })),
+  });
+  for (const p of landing) fs.writeFileSync(path.join(REGION_DIR, p.file), p.html);
+
   fs.writeFileSync(path.join(WEB, 'feed.xml'), feed(webNotices));
   if (SITE_URL) {
-    const pages = fs.readdirSync(PAGE_DIR).filter((f) => f.endsWith('.html')).sort();
-    fs.writeFileSync(path.join(WEB, 'sitemap.xml'), sitemap(pages));
+    const urls = [
+      { path: '', lastmod: today },
+      ...landing.filter((p) => p.index).map((p) => ({ path: `${LANDING_DIR}/${p.file}`, lastmod: today })),
+      ...notices.map((n) => ({ path: `n/${pageFile(n)}`, lastmod: today })),
+      ...archived.map((a) => ({ path: `n/${pageFile(a.n)}` })),
+    ];
+    fs.writeFileSync(path.join(WEB, 'sitemap.xml'), sitemap(urls));
     fs.writeFileSync(path.join(WEB, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${SITE_URL}/sitemap.xml\n`);
   }
 
@@ -788,6 +823,7 @@ async function main() {
   console.log(`입지 ${Object.keys(state.location).length}건 (이번에 ${located}건 새로, 카카오 호출 ${kakao.calls}회)`);
   console.log(`좌표 ${Object.keys(state.geo).length}건 (OSM 호출 ${geoCalls}회)`);
   console.log(`주변 실거래가 ${Object.keys(state.nearby).length}건 (이번에 ${nearbyMade}건 새로, 실거래·지역코드 호출 ${trades.calls}회)`);
+  console.log(`지난 공고 ${archived.length}건 (옮김 ${moved}건, 새로 받음 ${filled.added}건, 남은 것 ${filled.left}건) · 모음 페이지 ${landing.length}개`);
   if (errors.length === CATEGORY_ORDER.length) process.exit(1);
 }
 
